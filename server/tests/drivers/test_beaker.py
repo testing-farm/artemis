@@ -1324,3 +1324,37 @@ def test_apply_task_fetch_urls(
     assert [child.name for child in reservesys.find_all(recursive=False)] == (
         ['fetch', 'params'] if expected[1] else ['params']
     )
+
+
+def test_update_guest_log_blob(
+    logger: ContextAdapter,
+    mockpatch: MockPatcher,
+    pool: tft.artemis.drivers.beaker.BeakerDriver,
+    dummy_guest_request: MagicMock,
+) -> None:
+    url = 'https://beaker.example.com/recipes/1200665440/logs/anaconda.log'
+    guest_log = MagicMock(name='guest_log')
+
+    mockpatch(pool, '_update_guest_log_url').return_value = Ok(
+        tft.artemis.drivers.GuestLogUpdateProgress(state=tft.artemis.db.GuestLogState.COMPLETE, url=url)
+    )
+
+    mock_fetch = mockpatch(tft.artemis.drivers.beaker, 'fetch_guest_log_blob')
+    mock_fetch.return_value = Ok(MagicMock(name='progress'))
+
+    r_progress = pool._update_guest_log_blob(logger, dummy_guest_request, guest_log, 'anaconda.log')
+
+    assert r_progress.is_ok
+    assert r_progress.unwrap() is mock_fetch.return_value.unwrap()
+
+    mock_fetch.assert_called_once()
+
+    args = mock_fetch.call_args.args
+
+    assert args[:4] == (logger, pool.poolname, guest_log, url)
+
+    failure = args[4](MagicMock(name='response', status_code=404))
+
+    assert failure.message == 'failed to fetch Beaker log URL'
+    assert failure.details['url'] == url
+    assert failure.details['status_code'] == 404
