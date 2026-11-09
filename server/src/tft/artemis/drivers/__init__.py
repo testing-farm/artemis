@@ -404,6 +404,38 @@ KNOB_UPDATE_GUEST_REQUEST_LOG_TICK: Knob[int] = Knob(
     default=300,
 )
 
+
+def parse_size(value: str) -> SizeType:
+    """
+    Parse a size, e.g. ``32 MiB`` or ``1 GB``. A number without units is a number of bytes.
+
+    :raises pint.DimensionalityError: when the value is not a size, e.g. ``10 s``.
+    """
+
+    size = UNITS(value.strip())
+
+    if size.unitless:
+        size = size * UNITS.bytes
+
+    return cast(SizeType, size.to(UNITS.bytes))
+
+
+KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE: Knob[SizeType] = Knob(
+    'pool.update-guest-request.log-max-size',
+    """
+    The maximum size of a guest log Artemis downloads over HTTP and stores as a blob, e.g. `32 MiB` or `1 GB`.
+    A number without units is a number of bytes. Larger logs are truncated: only their tail is stored (or their head,
+    when the remote server does not support range requests), together with a note pointing to the full log.
+    """,
+    # TODO: enable DB backing, but that will require more handling in drivers if fetching this value fails.
+    has_db=False,
+    per_entity=True,
+    envvar='ARTEMIS_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE',
+    cast_from_str=parse_size,
+    default=UNITS('32 MiB'),
+    default_label='32 MiB',
+)
+
 KNOB_LOGGING_CLI_OUTPUT: Knob[bool] = Knob(
     'logging.cli.commands',
     """
