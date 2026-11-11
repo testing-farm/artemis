@@ -62,8 +62,34 @@ from . import (
     Tags,
     create_error_cause_extractor,
     create_tempfile,
+    get_command_deadline,
     guest_log_updater,
     run_cli_tool,
+)
+
+KNOB_API_TIMEOUT: Knob[int] = Knob(
+    'openstack.api-timeout',
+    """
+    Timeout, in seconds, for OpenStack API calls made by the driver's Python clients, e.g. nova or glance.
+    Set to zero or less to use the client library's default (no timeout).
+    """,
+    per_entity=True,
+    envvar='ARTEMIS_OPENSTACK_API_TIMEOUT',
+    cast_from_str=int,
+    default=60,
+)
+
+KNOB_API_CONNECT_RETRIES: Knob[int] = Knob(
+    'openstack.api-connect-retries',
+    """
+    How many times to retry a connection error in OpenStack API calls made by the driver's Python clients,
+    e.g. nova or glance. Disabled by default. Keep in mind that with the API timeout in effect, every retry
+    may add up to `openstack.api-timeout` seconds before the call fails.
+    """,
+    per_entity=True,
+    envvar='ARTEMIS_OPENSTACK_API_CONNECT_RETRIES',
+    cast_from_str=int,
+    default=0,
 )
 
 KNOB_BUILD_TIMEOUT: Knob[int] = Knob(
@@ -122,6 +148,7 @@ class OpenStackErrorCauses(enum.Enum):
     FLAVOR_INFO_REFRESH_FAILED = 'flavor-info-refresh-failed'
     IMAGE_INFO_REFRESH_FAILED = 'image-info-refresh-failed'
     CLI_SESSION_FLOCK_FAILED = 'cli-session-flock-failed'
+    CLI_COMMAND_TIMED_OUT = 'cli-command-timed-out'
 
     # OpenStack specific
     NO_SUCH_COMMAND = 'no-such-command'
@@ -479,8 +506,28 @@ class OpenStackDriver(
             project_domain_id=self.pool_config.get('project-domain-id'),
             project_name=self.pool_config['project-name'],
         )
+
+        r_timeout = KNOB_API_TIMEOUT.get_value(entityname=self.poolname)
+
+        if r_timeout.is_error:
+            return Error(r_timeout.unwrap_error())
+
+        r_connect_retries = KNOB_API_CONNECT_RETRIES.get_value(entityname=self.poolname)
+
+        if r_connect_retries.is_error:
+            return Error(r_connect_retries.unwrap_error())
+
+        api_timeout = r_timeout.unwrap()
+        connect_retries = r_connect_retries.unwrap()
+
         try:
-            sess = keystoneauth1.session.Session(auth=auth)
+            # Zero or negative timeout means "no timeout" - the client library's default behavior.
+            sess = keystoneauth1.session.Session(
+                auth=auth,
+                timeout=api_timeout if api_timeout > 0 else None,
+                # Zero or negative number of retries means "no retries" - the session's default behavior.
+                connect_retries=max(0, connect_retries),
+            )
             return Ok(sess)
         except Exception as exc:
             return Error(
@@ -527,15 +574,23 @@ class OpenStackDriver(
         if json_format:
             options += ['-f', 'json']
 
+        command = os_base + options
+
+        r_deadline = get_command_deadline(self.poolname, command)
+
+        if r_deadline.is_error:
+            return Error(r_deadline.unwrap_error())
+
         r_run = run_cli_tool(
             self.logger,
-            os_base + options,
+            command,
             json_output=json_format,
             command_scrubber=lambda cmd: ['openstack', *options],
             guestname=guestname,
             poolname=self.poolname,
             commandname=commandname,
             cause_extractor=self.error_cause_extractor,
+            deadline=r_deadline.unwrap(),
         )
 
         if r_run.is_error:

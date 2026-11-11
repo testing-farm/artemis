@@ -335,11 +335,46 @@ KNOB_DISPATCH_RESOURCE_CLEANUP_DELAY: Knob[int] = Knob(
 
 KNOB_CLI_COMMAND_TIMEOUT_PATTERNS: Knob[str] = Knob(
     'cli.command.timeout.patterns',
-    'Timeout and command patterns: "<timeout1>:<pattern1>;<timeout2>:<pattern2>;...',
+    """
+    Timeout and command patterns: "<timeout1>:<pattern1>;<timeout2>:<pattern2>;...". Patterns are matched
+    against the beginning of the complete command, and the timeout of the first matching pattern is used.
+    Commands that are given an explicit deadline (see `cli.command.timeout.termination`) are not affected by
+    these patterns.
+    """,
     has_db=False,
     envvar='ARTEMIS_CLI_COMMAND_TIMEOUT_PATTERNS',
     cast_from_str=str,
-    default=r'3600:.*',
+    default=r'120:(ssh|scp) .*;600:.*',
+)
+
+KNOB_CLI_COMMAND_TIMEOUT_OVERRIDES: Knob[str] = Knob(
+    'cli.command.timeout.overrides',
+    """
+    Timeout and command patterns for commands that need a budget different from `cli.command.timeout.termination`:
+    "<timeout1>:<pattern1>;<timeout2>:<pattern2>;...". Patterns are matched against the beginning of the complete
+    command, and the timeout of the first matching pattern is used. When a command matches one of these patterns,
+    the matching timeout is used even if `cli.command.timeout.termination` says otherwise - this makes it possible
+    to give a larger budget to commands known to take their time, e.g. `az vm create`. Set the timeout to zero
+    or less to let the matching command fall back to `cli.command.timeout.patterns`.
+
+    Can be set per pool by using `ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES_<poolname>` environment variable - such
+    pool-specific list then replaces the global one.
+    """,
+    per_entity=True,
+    envvar='ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES',
+    cast_from_str=str,
+    default=(
+        r'600:az vm restart .*;'
+        r'600:az resource delete .*;'
+        r'600:ibmcloud pi instance action .*;'
+        r'900:az storage account create .*;'
+        r'900:az vm create .*;'
+        r'900:az group delete .*;'
+        r'900:ibmcloud is instance-create .*;'
+        r'900:ibmcloud pi instance create .*;'
+        r'900:ibmcloud pi instance delete .*;'
+        r'900:openstack .*server delete.*'
+    ),
 )
 
 KNOB_CLI_COMMAND_TIMEOUT_KILL_DELAY: Knob[int] = Knob(
@@ -349,6 +384,20 @@ KNOB_CLI_COMMAND_TIMEOUT_KILL_DELAY: Knob[int] = Knob(
     envvar='ARTEMIS_CLI_COMMAND_TIMEOUT_KILL_DELAY',
     cast_from_str=int,
     default=10,
+)
+
+KNOB_COMMAND_TERMINATION_TIMEOUT: Knob[int] = Knob(
+    'cli.command.timeout.termination',
+    """
+    Timeout, in seconds, for CLI commands executed by pool drivers when talking to the infrastructure, e.g. `aws`
+    or `az` CLI tools. After this many seconds, the command will be sent `SIGTERM`. Set to zero or less to
+    disable the explicit deadline, and fall back to `cli.command.timeout.patterns` instead. Commands matching
+    one of the `cli.command.timeout.overrides` patterns are not affected by this knob.
+    """,
+    per_entity=True,
+    envvar='ARTEMIS_CLI_COMMAND_TIMEOUT_TERMINATION',
+    cast_from_str=int,
+    default=300,
 )
 
 KNOB_LOGGING_SLOW_CLI_COMMANDS: Knob[bool] = Knob(
@@ -650,10 +699,13 @@ class CommonErrorCauses(enum.Enum):
     FLAVOR_INFO_REFRESH_FAILED = 'flavor-info-refresh-failed'
     IMAGE_INFO_REFRESH_FAILED = 'image-info-refresh-failed'
     CLI_SESSION_FLOCK_FAILED = 'cli-session-flock-failed'
+    CLI_COMMAND_TIMED_OUT = 'cli-command-timed-out'
 
 
 COMMON_ERROR_CAUSE_PATTERNS: dict[enum.Enum, Pattern[str]] = {
     CommonErrorCauses.CLI_SESSION_FLOCK_FAILED: re.compile(r'cli-session-flock-failed'),
+    # As reported by the `timeout --verbose` wrapper when it starts terminating the command.
+    CommonErrorCauses.CLI_COMMAND_TIMED_OUT: re.compile(r'timeout: sending signal'),
 }
 
 
@@ -3410,6 +3462,117 @@ def vm_info_to_ip(
     return Ok(match_obj.group(1))
 
 
+@functools.lru_cache(maxsize=64)
+def _compile_command_timeout_overrides(raw_overrides: str) -> Result[list[tuple[Pattern[str], int]], Failure]:
+    """
+    Compile the raw ``<timeout>:<pattern>;...`` string into a list of compiled patterns and their timeouts.
+
+    The outcome is cached: the number of distinct raw strings - the global default and pool-specific overrides -
+    is small, and :py:func:`get_command_deadline` is called for every single CLI command the drivers run.
+
+    :param raw_overrides: the raw patterns, as given by the ``cli.command.timeout.overrides`` knob.
+    :returns: either a valid result, list of compiled patterns and their timeouts, or an error with
+        a :py:class:`Failure` describing the problem.
+    """
+
+    # An empty list of overrides is a valid state - it simply means no command is given a special budget.
+    if not raw_overrides.strip():
+        return Ok([])
+
+    try:
+        return Ok(
+            [
+                (re.compile(command_pattern.split(':', 1)[1]), int(command_pattern.split(':', 1)[0]))
+                for command_pattern in raw_overrides.split(';')
+            ]
+        )
+
+    except Exception as exc:
+        return Error(
+            Failure.from_exc(
+                'failed to compile ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES pattern',
+                exc,
+                pattern=raw_overrides,
+            )
+        )
+
+
+def get_command_deadline(poolname: str, command: list[str]) -> Result[Optional[datetime.timedelta], Failure]:
+    """
+    Resolve the deadline for CLI commands run by a pool driver.
+
+    Commands matching one of the ``cli.command.timeout.overrides`` patterns are given the timeout attached
+    to the matching pattern - such patterns exist for commands known to take their time, e.g. ``az vm create``.
+    The patterns are resolved per pool, a pool-specific list replacing the global one. All other commands are
+    given the timeout from the per-pool ``cli.command.timeout.termination`` knob. If that knob is set to zero
+    or less, no explicit deadline is returned, and :py:func:`run_cli_tool` falls back to its command timeout
+    patterns to decide the timeout.
+
+    :param poolname: name of the pool the command is run for.
+    :param command: the command that will be run.
+    :returns: either a valid result, the deadline to use, possibly ``None``, or an error with a :py:class:`Failure`
+        describing the problem.
+    """
+
+    joined_command = command_join(command)
+
+    r_overrides = KNOB_CLI_COMMAND_TIMEOUT_OVERRIDES.get_value(entityname=poolname)
+
+    if r_overrides.is_error:
+        return Error(r_overrides.unwrap_error())
+
+    r_compiled_overrides = _compile_command_timeout_overrides(r_overrides.unwrap())
+
+    if r_compiled_overrides.is_error:
+        return Error(r_compiled_overrides.unwrap_error())
+
+    for pattern, timeout in r_compiled_overrides.unwrap():
+        if pattern.match(joined_command) is None:
+            continue
+
+        # Zero or negative timeout means "no explicit deadline" - `run_cli_tool` will fall back to its
+        # command timeout patterns.
+        if timeout <= 0:
+            return Ok(None)
+
+        return Ok(datetime.timedelta(seconds=timeout))
+
+    r_timeout = KNOB_COMMAND_TERMINATION_TIMEOUT.get_value(entityname=poolname)
+
+    if r_timeout.is_error:
+        return Error(r_timeout.unwrap_error())
+
+    timeout = r_timeout.unwrap()
+
+    # Zero or negative timeout means "no explicit deadline" - `run_cli_tool` will fall back to its command
+    # timeout patterns.
+    if timeout is None or timeout <= 0:
+        return Ok(None)
+
+    return Ok(datetime.timedelta(seconds=timeout))
+
+
+def _command_timed_out(output: gluetool.utils.ProcessOutput, actual_timeout: Optional[int]) -> bool:
+    """
+    Find out whether the command was terminated by the ``timeout`` wrapper.
+
+    We run commands wrapped with ``timeout --verbose`` which reports, on its standard error output, the moment
+    it starts terminating the command. That is the only reliable way of telling "we killed the command" apart
+    from "the command died on its own".
+
+    :param output: output of the command.
+    :param actual_timeout: the timeout the command was given, if any.
+    :returns: ``True`` if the command was terminated because it ran out of time.
+    """
+
+    if actual_timeout is None:
+        return False
+
+    stderr = process_output_to_str(output, stream='stderr')
+
+    return stderr is not None and 'timeout: sending signal' in stderr
+
+
 def run_cli_tool(
     logger: gluetool.log.ContextAdapter,
     command: list[str],
@@ -3534,6 +3697,9 @@ def run_cli_tool(
     except gluetool.glue.GlueCommandError as exc:
         _log_command(exc.output)
 
+        if _command_timed_out(exc.output, actual_timeout):
+            failure_details.update(timed_out=True, command_timeout=actual_timeout)
+
         return Error(Failure.from_exc('error running CLI command', exc, command_output=exc.output, **failure_details))
 
     else:
@@ -3617,6 +3783,7 @@ def run_remote(
             poolname=poolname,
             commandname=commandname,
             cause_extractor=cause_extractor,
+            deadline=deadline,
         )
 
 
@@ -3666,6 +3833,7 @@ def copy_to_remote(
             poolname=poolname,
             commandname=commandname,
             cause_extractor=cause_extractor,
+            deadline=deadline,
         )
 
 
@@ -3715,6 +3883,7 @@ def copy_from_remote(
             poolname=poolname,
             commandname=commandname,
             cause_extractor=cause_extractor,
+            deadline=deadline,
         )
 
 
@@ -3900,9 +4069,16 @@ class CLISessionTemporaryDir(CLISessionDir):
     ) -> Result[Union[JSONType, str], Failure]:
         environ = {**os.environ, self.cli_config_dir_env_var: self.session_directory.name}
 
+        command = [self.cli_cmd, *options]
+
+        r_deadline = get_command_deadline(self.pool.poolname, command)
+
+        if r_deadline.is_error:
+            return Error(r_deadline.unwrap_error())
+
         r_run = run_cli_tool(
             logger,
-            [self.cli_cmd, *options],
+            command,
             env=environ,
             json_output=json_format,
             command_scrubber=lambda cmd: [self.cli_prefix, *options],
@@ -3910,6 +4086,7 @@ class CLISessionTemporaryDir(CLISessionDir):
             poolname=self.pool.poolname,
             commandname=commandname,
             cause_extractor=self.pool.error_cause_extractor,
+            deadline=r_deadline.unwrap(),
         )
 
         if r_run.is_error:
@@ -3994,6 +4171,13 @@ class CLISessionPermanentDir(CLISessionDir):
     ) -> Result[Union[JSONType, str], Failure]:
         environ = {**os.environ, self.cli_config_dir_env_var: self.session_dir_path}
 
+        command = [self.cli_cmd, *options]
+
+        r_deadline = get_command_deadline(self.pool.poolname, command)
+
+        if r_deadline.is_error:
+            return Error(r_deadline.unwrap_error())
+
         session_dir_fd = os.open(self.session_dir_path, os.O_RDONLY)
 
         # Obtain lock
@@ -4030,7 +4214,7 @@ class CLISessionPermanentDir(CLISessionDir):
         # Run command, isolation should be guaranteed now
         r_run = run_cli_tool(
             logger,
-            [self.cli_cmd, *options],
+            command,
             env=environ,
             json_output=json_format,
             command_scrubber=lambda cmd: [self.cli_prefix, *options],
@@ -4038,6 +4222,7 @@ class CLISessionPermanentDir(CLISessionDir):
             poolname=self.pool.poolname,
             commandname=commandname,
             cause_extractor=self.pool.error_cause_extractor,
+            deadline=r_deadline.unwrap(),
         )
 
         # Release the lock
