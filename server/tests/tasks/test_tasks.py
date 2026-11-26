@@ -1,6 +1,7 @@
 # Copyright Contributors to the Testing Farm project.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import logging
 import re
 import unittest
@@ -345,14 +346,25 @@ def test_get_knobs_serializes_dispatcher_groups_to_json(
 
     # Pretend the knob was configured (via envvar or DB) with a non-empty set of groups, so its value is the parsed,
     # rich form rather than the empty default - this is what triggers the serialization problem.
-    configured = tft.artemis.tasks.parse_dispatcher_groups('ibmcloud-.*:0/27 * * * *;aws-.*:*/5 * * * *')
+    raw = 'ibmcloud-.*:0/27 * * * *;aws-.*:*/5 * * * *'
+    configured = tft.artemis.tasks.parse_dispatcher_groups(raw)
     assert configured  # sanity: the knob value is actually non-empty
     monkeypatch.setattr(KNOB_REFRESH_POOL_FLAVOR_INFO_GROUPS, 'static_value', configured)
 
     responses = KnobManager(db).get_knobs(logger)
 
     # Mirror what the API does with the handler's return value: serialize it to JSON. Must not raise.
-    TypeAdapter(list[KnobResponse]).dump_json(responses)
+    dumped = TypeAdapter(list[KnobResponse]).dump_json(responses)
+
+    # ... and the value must survive serialization without being lost or mangled: the serialized knob value must
+    # round-trip back into the same groups. This rejects a "fix" that merely str()s the rich value into garbage.
+    payload = {entry['name']: entry['value'] for entry in json.loads(dumped)}
+    serialized_value = payload[KNOB_REFRESH_POOL_FLAVOR_INFO_GROUPS.knobname]
+    assert isinstance(serialized_value, str)
+
+    roundtripped = tft.artemis.tasks.parse_dispatcher_groups(serialized_value)
+    assert [pattern.pattern for pattern, _ in roundtripped] == [pattern.pattern for pattern, _ in configured]
+    assert [str(schedule) for _, schedule in roundtripped] == [str(schedule) for _, schedule in configured]
 
 
 @pytest.mark.usefixtures('broker')
