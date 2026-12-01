@@ -1997,6 +1997,9 @@ def test_schema_version_consistency(
 _FLAVOR_INTERNAL_FIELDS: dict[str, set[str]] = {
     'hw_disk': {'is_expansion', 'max_additional_items', 'min_size', 'max_size'},
     'hw_network': {'is_expansion', 'max_additional_items'},
+    # `system.type` (e.g. IBM Cloud Power system type) is set via pool custom/patch-flavors config only,
+    # not a user-requestable HW constraint, so it has no counterpart in the environment request schema.
+    'hw_system': {'type'},
 }
 
 _FLAVOR_TO_SCHEMA: list[tuple[type, str]] = [

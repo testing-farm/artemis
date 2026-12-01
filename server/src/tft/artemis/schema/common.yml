@@ -193,6 +193,10 @@ definitions:
     type: object
 
     properties:
+      # Can be used for holding system-type for specific drivers like ibmcloud power
+      type:
+        type: string
+
       vendor:
         type: integer
 

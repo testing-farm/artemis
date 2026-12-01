@@ -420,6 +420,8 @@ class IBMCloudPowerDriver(IBMCloudDriver[IBMCloudPowerErrorCauses, BackendInstan
         # Unusable flavors missing processors/threads_per_core should be already filtered out
         assert instance_request.flavor.cpu.processors
         assert instance_request.flavor.cpu.threads_per_core
+        # System type should be set
+        assert instance_request.flavor.system.type
 
         processors = max(instance_request.flavor.cpu.processors / instance_request.flavor.cpu.threads_per_core, 1)
 
@@ -440,6 +442,8 @@ class IBMCloudPowerDriver(IBMCloudDriver[IBMCloudPowerErrorCauses, BackendInstan
                 '--memory',
                 str(memory),
                 '--json',
+                '--sys-type',
+                str(instance_request.flavor.system.type),
             ]
 
             if instance_request.post_install_script:

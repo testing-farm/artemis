@@ -168,6 +168,7 @@ ConfigFlavorGPUSpecType = TypedDict(
 ConfigFlavorSystemSpecType = TypedDict(
     'ConfigFlavorSystemSpecType',
     {
+        'type': Optional[str],
         'model': Optional[int],
         'model-name': Optional[str],
         'vendor': Optional[int],
@@ -1119,6 +1120,9 @@ def _apply_flavor_specification(flavor: Flavor, flavor_spec: ConfigFlavorSpecTyp
 
     if 'system' in flavor_spec:
         system_patch = flavor_spec['system']
+
+        if 'type' in system_patch:
+            flavor.system.type = system_patch['type']
 
         if 'model' in system_patch:
             flavor.system.model = system_patch['model']
