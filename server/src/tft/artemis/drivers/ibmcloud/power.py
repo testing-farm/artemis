@@ -421,6 +421,10 @@ class IBMCloudPowerDriver(IBMCloudDriver[IBMCloudPowerErrorCauses, BackendInstan
         assert instance_request.flavor.cpu.processors
         assert instance_request.flavor.cpu.threads_per_core
 
+        # System type is stored in the flavor's system model name.
+        # If not specified in flavor, then ibmcloud will apply its own defaults.
+        system_type = instance_request.flavor.system.model_name or None
+
         processors = max(instance_request.flavor.cpu.processors / instance_request.flavor.cpu.threads_per_core, 1)
 
         with IBMCloudPowerSession(logger, self) as cli_session:
@@ -441,6 +445,9 @@ class IBMCloudPowerDriver(IBMCloudDriver[IBMCloudPowerErrorCauses, BackendInstan
                 str(memory),
                 '--json',
             ]
+
+            if system_type:
+                create_cmd_args += ['--sys-type', system_type]
 
             if instance_request.post_install_script:
                 with create_tempfile(file_contents=instance_request.post_install_script) as user_data_file:
