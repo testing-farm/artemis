@@ -421,8 +421,9 @@ class IBMCloudPowerDriver(IBMCloudDriver[IBMCloudPowerErrorCauses, BackendInstan
         assert instance_request.flavor.cpu.processors
         assert instance_request.flavor.cpu.threads_per_core
 
-        # If system type is not specified in flavor, then ibmcloud will apply its own defaults
-        system_type = instance_request.flavor.system.type or None
+        # System type is stored in the flavor's system model name.
+        # If not specified in flavor, then ibmcloud will apply its own defaults.
+        system_type = instance_request.flavor.system.model_name or None
 
         processors = max(instance_request.flavor.cpu.processors / instance_request.flavor.cpu.threads_per_core, 1)
 

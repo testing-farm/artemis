@@ -606,9 +606,6 @@ class FlavorSystem(_FlavorSubsystemContainer):
 
     CONTAINER_PREFIX = 'system'
 
-    #: System type, e.g. the IBM Cloud Power system type (``s922``, ``s1022``, ...).
-    type: Optional[str] = None
-
     #: System model ID.
     model: Optional[int] = None
 
