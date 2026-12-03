@@ -471,12 +471,12 @@ class Knob(Generic[T]):
         return Error(Failure('Cannot fetch knob value'))
 
     @property
-    def static_value_for_display(self) -> object:
+    def static_value_formatted(self) -> object:
         """
-        Return :py:attr:`static_value` in a JSON-serializable form.
+        Return :py:attr:`static_value` in a form suitable for printing with formatting applied.
 
         If the knob has a :py:attr:`cast_to_str` serializer (its value is a rich, non-JSON type), apply it; otherwise
-        the value is assumed to be JSON-safe and returned as-is.
+        the value is assumed safe to be returned as-is.
         """
 
         if self.cast_to_str is not None:
