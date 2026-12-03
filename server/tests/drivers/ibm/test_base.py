@@ -135,7 +135,7 @@ def test_flavor_tag_search_is_region_scoped(
     ibmvpc_pool.pool_config['default-region'] = 'eu-de'
 
     monkeypatch.setattr(type(ibmvpc_pool), '_instance_flavor_tag', property(lambda self: Ok('artemisflavor')))
-    monkeypatch.setattr(ibmvpc_pool, 'get_pool_flavor_infos', lambda: Ok([]))
+    monkeypatch.setattr(ibmvpc_pool, 'get_pool_flavor_infos', lambda logger: Ok([]))
 
     captured_filters: list[str] = []
 
@@ -170,7 +170,7 @@ def test_flavor_tag_ambiguity_does_not_abort(
     monkeypatch.setattr(
         ibmvpc_pool,
         'get_pool_flavor_infos',
-        lambda: Ok([SimpleNamespace(name='Foo/Bar'), SimpleNamespace(name='foo_bar')]),
+        lambda logger: Ok([SimpleNamespace(name='Foo/Bar'), SimpleNamespace(name='foo_bar')]),
     )
 
     collided = tft.artemis.drivers.ibmcloud._sanitize_flavor_tag_value('artemisflavor', 'Foo/Bar')

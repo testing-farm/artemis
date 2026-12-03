@@ -1473,6 +1473,38 @@ of crashed resources.
 
 5+|If unset for a pool, the given pool is ignored by Artemis in general.
 
+|`pool.flavor-info-process-cache.ttl`
+|`int`
+|`ARTEMIS_FLAVOR_INFO_PROCESS_CACHE_TTL`
+|`300`
+|no
+
+
+|`pool.flavor-info-process-cache.ttl:$entityname`
+|
+|`ARTEMIS_FLAVOR_INFO_PROCESS_CACHE_TTL_$entityname`
+|
+|
+
+
+5+|A time-to-live for pool flavor info cache in worker processes.
+
+|`pool.image-info-process-cache.ttl`
+|`int`
+|`ARTEMIS_IMAGE_INFO_PROCESS_CACHE_TTL`
+|`300`
+|no
+
+
+|`pool.image-info-process-cache.ttl:$entityname`
+|
+|`ARTEMIS_IMAGE_INFO_PROCESS_CACHE_TTL_$entityname`
+|
+|
+
+
+5+|A time-to-live for pool image info cache in worker processes.
+
 |`pool.max-parallel-cli-sessions`
 |`int`
 |`ARTEMIS_MAX_PARALLEL_CLI_SESSIONS`
