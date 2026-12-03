@@ -440,7 +440,7 @@ class IBMCloudDriver(
         flavor_tag = _sanitize_tag_name(r_flavor_tag.unwrap())
         flavor_tag_prefix = f'{flavor_tag}:'
 
-        r_flavors = self.get_pool_flavor_infos()
+        r_flavors = self.get_pool_flavor_infos(logger)
         if r_flavors.is_error:
             return Error(r_flavors.unwrap_error())
 

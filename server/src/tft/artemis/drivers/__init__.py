@@ -56,11 +56,12 @@ from .. import (
     log_dict_yaml,
     process_output_to_str,
     render_template,
+    rewrap_from_gluetool,
     rewrap_to_gluetool,
     safe_call,
     template_environment,
 )
-from ..cache import get_cached_mapping_item, get_cached_mapping_values, refresh_cached_mapping
+from ..cache import get_cached_mapping, refresh_cached_mapping
 from ..context import CACHE, LOGGER
 from ..db import (
     GuestLog,
@@ -88,6 +89,7 @@ from ..environment import (
 from ..knobs import KNOB_POOL_ENABLED, Knob
 from ..metrics import PoolCostsMetrics, PoolMetrics, PoolResourcesMetrics, PoolResourcesUsage, ResourceType
 from ..script import hook_engine
+from ._object_cache import ObjectCache
 
 if TYPE_CHECKING:
     from ._image_flavor_filtering import FilterReturnType, FilterRuling
@@ -465,6 +467,26 @@ KNOB_RESOURCES_PER_REQUEST_LIMIT: Knob[int] = Knob(
     envvar='ARTEMIS_POOL_RESOURCES_PER_REQUEST_LIMIT',
     cast_from_str=int,
     default=7,
+)
+
+KNOB_IMAGE_INFO_PROCESS_CACHE_TTL: Knob[int] = Knob(
+    'pool.image-info-process-cache.ttl',
+    'A time-to-live for pool image info cache in worker processes.',
+    has_db=False,
+    per_entity=True,
+    envvar='ARTEMIS_IMAGE_INFO_PROCESS_CACHE_TTL',
+    cast_from_str=int,
+    default=300,
+)
+
+KNOB_FLAVOR_INFO_PROCESS_CACHE_TTL: Knob[int] = Knob(
+    'pool.flavor-info-process-cache.ttl',
+    'A time-to-live for pool flavor info cache in worker processes.',
+    has_db=False,
+    per_entity=True,
+    envvar='ARTEMIS_FLAVOR_INFO_PROCESS_CACHE_TTL',
+    cast_from_str=int,
+    default=300,
 )
 
 
@@ -1602,6 +1624,10 @@ def create_sanitize_tags(
     return _sanitize_tags
 
 
+IMAGE_INFO_CACHE = ObjectCache()
+FLAVOR_INFO_CACHE = ObjectCache()
+
+
 InstanceT = TypeVar('InstanceT', bound='Instance', covariant=True)  # noqa: PLC0105
 
 
@@ -1757,7 +1783,7 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
         Retrieve image info container for a given image name.
         """
 
-        r_image_info = self.get_cached_pool_image_info(imagename)
+        r_image_info = self.get_cached_pool_image_info(logger, imagename)
 
         if r_image_info.is_error:
             return Error(r_image_info.unwrap_error())
@@ -2693,24 +2719,46 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
 
         return Ok(None)
 
-    def get_cached_pool_image_info(self, imagename: str) -> Result[Optional[PoolImageInfo], Failure]:
+    @rewrap_from_gluetool
+    def _fetch_cached_pool_image_infos(self) -> Result[dict[str, PoolImageInfo], Failure]:
+        with Sentry.start_span(
+            TracingOp.FUNCTION, description='PoolDriver._fetch_cached_pool_image_infos'
+        ) as tracing_span:
+            tracing_span.set_tag('poolname', self.poolname)
+
+            return get_cached_mapping(CACHE.get(), self.image_info_cache_key, self.image_info_class)
+
+    @rewrap_to_gluetool
+    def get_cached_pool_image_info(
+        self, logger: gluetool.log.ContextAdapter, imagename: str
+    ) -> _Result[Optional[PoolImageInfo], Failure]:
         """
         Retrieve pool image info for an image of a given name.
         """
 
-        return get_cached_mapping_item(CACHE.get(), self.image_info_cache_key, imagename, self.image_info_class)
+        r_ttl = KNOB_IMAGE_INFO_PROCESS_CACHE_TTL.get_value(entityname=self.poolname)
 
-    def get_cached_pool_image_infos(self) -> Result[list[PoolImageInfo], Failure]:
+        if r_ttl.is_error:
+            return _Error(r_ttl.unwrap_error())
+
+        return IMAGE_INFO_CACHE.get(
+            logger, self.poolname, self._fetch_cached_pool_image_infos, datetime.timedelta(seconds=r_ttl.unwrap())
+        ).map(lambda image_infos: image_infos.get(imagename))
+
+    @rewrap_to_gluetool
+    def get_cached_pool_image_infos(self, logger: gluetool.log.ContextAdapter) -> _Result[list[PoolImageInfo], Failure]:
         """
         Retrieve pool image info for all known images.
         """
 
-        with Sentry.start_span(
-            TracingOp.FUNCTION, description='PoolDriver.get_cached_pool_image_infos'
-        ) as tracing_span:
-            tracing_span.set_tag('poolname', self.poolname)
+        r_ttl = KNOB_IMAGE_INFO_PROCESS_CACHE_TTL.get_value(entityname=self.poolname)
 
-            return get_cached_mapping_values(CACHE.get(), self.image_info_cache_key, self.image_info_class)
+        if r_ttl.is_error:
+            return _Error(r_ttl.unwrap_error())
+
+        return IMAGE_INFO_CACHE.get(
+            logger, self.poolname, self._fetch_cached_pool_image_infos, datetime.timedelta(seconds=r_ttl.unwrap())
+        ).map(lambda image_infos: list(image_infos.values()) if image_infos else [])
 
 
 class FlavorFilter(Protocol, Generic[FlavorT]):
@@ -2989,38 +3037,55 @@ class FlavorBasedPoolDriver(
 
         return Ok(answer)
 
+    @rewrap_from_gluetool
+    def _fetch_cached_pool_flavor_infos(self) -> Result[dict[str, FlavorT], Failure]:
+        with Sentry.start_span(
+            TracingOp.FUNCTION, description='PoolDriver._fetch_cached_pool_flavor_infos'
+        ) as tracing_span:
+            tracing_span.set_tag('poolname', self.poolname)
+
+            return get_cached_mapping(CACHE.get(), self.flavor_info_cache_key, self.flavor_info_class)
+
     # TODO: I dislike the naming scheme here very much...
+    @rewrap_to_gluetool
     def _map_environment_to_flavor_info_by_cache_by_name_or_none(
         self, logger: gluetool.log.ContextAdapter, flavorname: str
-    ) -> Result[Optional[FlavorT], Failure]:
+    ) -> _Result[Optional[FlavorT], Failure]:
         """
         Find a flavor matching the given name.
 
         :returns: a flavor info or ``None`` if such a name does not exist.
         """
 
-        r_flavor = get_cached_mapping_item(CACHE.get(), self.flavor_info_cache_key, flavorname, self.flavor_info_class)
+        r_ttl = KNOB_FLAVOR_INFO_PROCESS_CACHE_TTL.get_value(entityname=self.poolname)
 
-        if r_flavor.is_error:
-            return Error(r_flavor.unwrap_error())
+        if r_ttl.is_error:
+            return _Error(r_ttl.unwrap_error())
 
-        return r_flavor
+        return FLAVOR_INFO_CACHE.get(
+            logger, self.poolname, self._fetch_cached_pool_flavor_infos, datetime.timedelta(seconds=r_ttl.unwrap())
+        ).map(lambda flavor_infos: flavor_infos.get(flavorname))
 
+    @rewrap_to_gluetool
     def _map_environment_to_flavor_info_by_cache_by_name_pattern_or_none(
         self, logger: gluetool.log.ContextAdapter, flavorname_pattern: Pattern[str]
-    ) -> Result[list[FlavorT], Failure]:
+    ) -> _Result[list[FlavorT], Failure]:
         """
         Find a flavor matching the given name pattern.
 
         :returns: a list of matching flavors.
         """
 
-        r_flavors = get_cached_mapping_values(CACHE.get(), self.flavor_info_cache_key, self.flavor_info_class)
+        r_ttl = KNOB_FLAVOR_INFO_PROCESS_CACHE_TTL.get_value(entityname=self.poolname)
 
-        if r_flavors.is_error:
-            return Error(r_flavors.unwrap_error())
+        if r_ttl.is_error:
+            return _Error(r_ttl.unwrap_error())
 
-        return Ok([flavor for flavor in r_flavors.unwrap() if flavorname_pattern.match(flavor.name)])
+        return FLAVOR_INFO_CACHE.get(
+            logger, self.poolname, self._fetch_cached_pool_flavor_infos, datetime.timedelta(seconds=r_ttl.unwrap())
+        ).map(
+            lambda flavor_infos: [flavor for flavor in flavor_infos.values() if flavorname_pattern.match(flavor.name)]
+        )
 
     def _map_environment_to_flavor_info_by_cache_by_name(
         self, logger: gluetool.log.ContextAdapter, flavorname: str
@@ -3057,7 +3122,7 @@ class FlavorBasedPoolDriver(
         """
 
         # Fetch available flavor infos and pool capabilities first.
-        r_flavors = self.get_pool_flavor_infos()
+        r_flavors = self.get_pool_flavor_infos(logger)
 
         if r_flavors.is_error:
             return Error(r_flavors.unwrap_error())
@@ -3280,7 +3345,10 @@ class FlavorBasedPoolDriver(
         return Ok(None)
 
     @final
-    def get_pool_flavor_info(self, flavorname: str) -> Result[Optional[FlavorT], Failure]:
+    @rewrap_to_gluetool
+    def get_pool_flavor_info(
+        self, logger: gluetool.log.ContextAdapter, flavorname: str
+    ) -> _Result[Optional[FlavorT], Failure]:
         """
         Retrieve flavor info for the given flavor.
 
@@ -3292,13 +3360,18 @@ class FlavorBasedPoolDriver(
            is unknown.
         """
 
-        with Sentry.start_span(TracingOp.FUNCTION, description='PoolDriver.get_pool_flavor_info') as tracing_span:
-            tracing_span.set_tag('poolname', self.poolname)
+        r_ttl = KNOB_FLAVOR_INFO_PROCESS_CACHE_TTL.get_value(entityname=self.poolname)
 
-            return get_cached_mapping_item(CACHE.get(), self.flavor_info_cache_key, flavorname, self.flavor_info_class)
+        if r_ttl.is_error:
+            return _Error(r_ttl.unwrap_error())
+
+        return FLAVOR_INFO_CACHE.get(
+            logger, self.poolname, self._fetch_cached_pool_flavor_infos, datetime.timedelta(seconds=r_ttl.unwrap())
+        ).map(lambda flavor_infos: flavor_infos.get(flavorname))
 
     @final
-    def get_pool_flavor_infos(self) -> Result[list[FlavorT], Failure]:
+    @rewrap_to_gluetool
+    def get_pool_flavor_infos(self, logger: gluetool.log.ContextAdapter) -> _Result[list[FlavorT], Failure]:
         """
         Retrieve flavor info for all flavors known to the pool.
 
@@ -3310,10 +3383,14 @@ class FlavorBasedPoolDriver(
            are no flavors.
         """
 
-        with Sentry.start_span(TracingOp.FUNCTION, description='PoolDriver.get_pool_flavor_infos') as tracing_span:
-            tracing_span.set_tag('poolname', self.poolname)
+        r_ttl = KNOB_FLAVOR_INFO_PROCESS_CACHE_TTL.get_value(entityname=self.poolname)
 
-            return get_cached_mapping_values(CACHE.get(), self.flavor_info_cache_key, self.flavor_info_class)
+        if r_ttl.is_error:
+            return _Error(r_ttl.unwrap_error())
+
+        return FLAVOR_INFO_CACHE.get(
+            logger, self.poolname, self._fetch_cached_pool_flavor_infos, datetime.timedelta(seconds=r_ttl.unwrap())
+        ).map(lambda flavor_infos: list(flavor_infos.values()) if flavor_infos else [])
 
     def do_fetch_pool_resources_metrics_flavor_usage(
         self,
@@ -3337,7 +3414,7 @@ class FlavorBasedPoolDriver(
             a flavor, and shall update pool resource usage by adding data about the instance.
         """
 
-        r_flavors = self.get_pool_flavor_infos()
+        r_flavors = self.get_pool_flavor_infos(logger)
 
         if r_flavors.is_error:
             return Error(r_flavors.unwrap_error())

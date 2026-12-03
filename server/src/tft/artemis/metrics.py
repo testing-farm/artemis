@@ -934,6 +934,12 @@ class PoolMetrics(PoolMetricsBase):
     _KEY_INFO_COUNT = 'metrics.pool.{poolname}.{info}.count'
     _KEY_INFO_UPDATED_TIMESTAMP = 'metrics.pool.{poolname}.{info}.updated_timestamp'
 
+    _KEY_INFO_PROCESS_CACHE_HITS = 'metrics.pool.{poolname}.{info}.process_cache.hits'
+    _KEY_INFO_PROCESS_CACHE_MISSES = 'metrics.pool.{poolname}.{info}.process_cache.misses'
+    _KEY_INFO_PROCESS_CACHE_EVICTIONS = 'metrics.pool.{poolname}.{info}.process_cache.evictions'
+    _KEY_INFO_PROCESS_CACHE_POPULATED = 'metrics.pool.{poolname}.{info}.process_cache.populated'
+    _KEY_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP = 'metrics.pool.{poolname}.{info}.process_cache.updated_timestamp'
+
     enabled: bool
     routing_enabled: bool
 
@@ -950,6 +956,18 @@ class PoolMetrics(PoolMetricsBase):
     image_info_updated_timestamp: Optional[float]
     flavor_info_count: Optional[float]
     flavor_info_updated_timestamp: Optional[float]
+
+    image_info_process_cache_hits: Optional[int]
+    image_info_process_cache_misses: Optional[int]
+    image_info_process_cache_evictions: Optional[int]
+    image_info_process_cache_populated: Optional[int]
+    image_info_process_cache_updated_timestamp: Optional[float]
+
+    flavor_info_process_cache_hits: Optional[int]
+    flavor_info_process_cache_misses: Optional[int]
+    flavor_info_process_cache_evictions: Optional[int]
+    flavor_info_process_cache_populated: Optional[int]
+    flavor_info_process_cache_updated_timestamp: Optional[float]
 
     # commandname => count
     cli_calls: dict[str, int]
@@ -977,6 +995,38 @@ class PoolMetrics(PoolMetricsBase):
             poolname=poolname, info='flavor'
         )
 
+        self.key_image_info_process_cache_hits = self._KEY_INFO_PROCESS_CACHE_HITS.format(  # noqa: FS002
+            poolname=poolname, info='image'
+        )
+        self.key_image_info_process_cache_misses = self._KEY_INFO_PROCESS_CACHE_MISSES.format(  # noqa: FS002
+            poolname=poolname, info='image'
+        )
+        self.key_image_info_process_cache_evictions = self._KEY_INFO_PROCESS_CACHE_EVICTIONS.format(  # noqa: FS002
+            poolname=poolname, info='image'
+        )
+        self.key_image_info_process_cache_populated = self._KEY_INFO_PROCESS_CACHE_POPULATED.format(  # noqa: FS002
+            poolname=poolname, info='image'
+        )
+        self.key_image_info_process_cache_updated_timestamp = self._KEY_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP.format(  # noqa: FS002
+            poolname=poolname, info='image'
+        )
+
+        self.key_flavor_info_process_cache_hits = self._KEY_INFO_PROCESS_CACHE_HITS.format(  # noqa: FS002
+            poolname=poolname, info='flavor'
+        )
+        self.key_flavor_info_process_cache_misses = self._KEY_INFO_PROCESS_CACHE_MISSES.format(  # noqa: FS002
+            poolname=poolname, info='flavor'
+        )
+        self.key_flavor_info_process_cache_evictions = self._KEY_INFO_PROCESS_CACHE_EVICTIONS.format(  # noqa: FS002
+            poolname=poolname, info='flavor'
+        )
+        self.key_flavor_info_process_cache_populated = self._KEY_INFO_PROCESS_CACHE_POPULATED.format(  # noqa: FS002
+            poolname=poolname, info='flavor'
+        )
+        self.key_flavor_info_process_cache_updated_timestamp = self._KEY_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP.format(  # noqa: FS002
+            poolname=poolname, info='flavor'
+        )
+
         self.key_cli_calls = self._KEY_CLI_CALLS.format(poolname=poolname)  # noqa: FS002
         self.key_cli_calls_exit_codes = self._KEY_CLI_EXIT_CODES.format(poolname=poolname)  # noqa: FS002
         self.key_cli_calls_durations = self._KEY_CLI_CALLS_DURATIONS.format(poolname=poolname)  # noqa: FS002
@@ -997,6 +1047,18 @@ class PoolMetrics(PoolMetricsBase):
         self.image_info_updated_timestamp = None
         self.flavor_info_count = None
         self.flavor_info_updated_timestamp = None
+
+        self.image_info_process_cache_hits = None
+        self.image_info_process_cache_misses = None
+        self.image_info_process_cache_evictions = None
+        self.image_info_process_cache_populated = None
+        self.image_info_process_cache_updated_timestamp = None
+
+        self.flavor_info_process_cache_hits = None
+        self.flavor_info_process_cache_misses = None
+        self.flavor_info_process_cache_evictions = None
+        self.flavor_info_process_cache_populated = None
+        self.flavor_info_process_cache_updated_timestamp = None
 
         self.cli_calls = {}
         self.cli_calls_exit_codes = {}
@@ -1053,6 +1115,220 @@ class PoolMetrics(PoolMetricsBase):
 
         PoolMetrics._refresh_info_count(pool, 'flavor', flavor_count)
         PoolMetrics._refresh_info_updated_timestamp(pool, 'flavor')
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_image_info_process_cache_hits(
+        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+    ) -> Result[None, Failure]:
+        """
+        Increase the number of in-process image info cache hits by 1.
+
+        :param poolname: pool that provided the instance.
+        :param logger: logger to use for logging.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        inc_metric(
+            logger,
+            cache,
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_HITS.format(poolname=poolname, info='image'),  # noqa: FS002
+        )
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_image_info_process_cache_misses(
+        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+    ) -> Result[None, Failure]:
+        """
+        Increase the number of in-process image info cache misses by 1.
+
+        :param poolname: pool that provided the instance.
+        :param logger: logger to use for logging.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        inc_metric(
+            logger,
+            cache,
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_MISSES.format(poolname=poolname, info='image'),  # noqa: FS002
+        )
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_image_info_process_cache_evictions(
+        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+    ) -> Result[None, Failure]:
+        """
+        Increase the number of in-process image info cache evictions by 1.
+
+        :param poolname: pool that provided the instance.
+        :param logger: logger to use for logging.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        inc_metric(
+            logger,
+            cache,
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_EVICTIONS.format(poolname=poolname, info='image'),  # noqa: FS002
+        )
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_image_info_process_cache_populated(
+        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+    ) -> Result[None, Failure]:
+        """
+        Increase the number of in-process image info cache populations by 1.
+
+        :param poolname: pool that provided the instance.
+        :param logger: logger to use for logging.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        inc_metric(
+            logger,
+            cache,
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_POPULATED.format(poolname=poolname, info='image'),  # noqa: FS002
+        )
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_image_info_process_cache_updated_timestamp(poolname: str, cache: redis.Redis) -> Result[None, Failure]:
+        """
+        Update "latest updated" timestamp of pool flavor info process-level cache to current time.
+
+        :param poolname: pool whose cache has been updated.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        safe_call(
+            cast(Callable[[str, float], None], cache.set),
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP.format(poolname=poolname, info='image'),  # noqa: FS002
+            datetime.datetime.timestamp(datetime.datetime.utcnow()),
+        )
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_flavor_info_process_cache_hits(
+        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+    ) -> Result[None, Failure]:
+        """
+        Increase the number of in-process flavor info cache hits by 1.
+
+        :param poolname: pool that provided the instance.
+        :param logger: logger to use for logging.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        inc_metric(
+            logger,
+            cache,
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_HITS.format(poolname=poolname, info='flavor'),  # noqa: FS002
+        )
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_flavor_info_process_cache_misses(
+        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+    ) -> Result[None, Failure]:
+        """
+        Increase the number of in-process flavor info cache misses by 1.
+
+        :param poolname: pool that provided the instance.
+        :param logger: logger to use for logging.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        inc_metric(
+            logger,
+            cache,
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_MISSES.format(poolname=poolname, info='flavor'),  # noqa: FS002
+        )
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_flavor_info_process_cache_evictions(
+        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+    ) -> Result[None, Failure]:
+        """
+        Increase the number of in-process flavor info cache evictions by 1.
+
+        :param poolname: pool that provided the instance.
+        :param logger: logger to use for logging.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        inc_metric(
+            logger,
+            cache,
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_EVICTIONS.format(poolname=poolname, info='flavor'),  # noqa: FS002
+        )
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_flavor_info_process_cache_populated(
+        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+    ) -> Result[None, Failure]:
+        """
+        Increase the number of in-process flavor info cache populations by 1.
+
+        :param poolname: pool that provided the instance.
+        :param logger: logger to use for logging.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        inc_metric(
+            logger,
+            cache,
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_POPULATED.format(poolname=poolname, info='flavor'),  # noqa: FS002
+        )
+
+        return Ok(None)
+
+    @staticmethod
+    @with_context
+    def inc_flavor_info_process_cache_updated_timestamp(poolname: str, cache: redis.Redis) -> Result[None, Failure]:
+        """
+        Update "latest updated" timestamp of pool flavor info process-level cache to current time.
+
+        :param poolname: pool whose cache has been updated.
+        :param cache: cache instance to use for cache access.
+        :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
+        """
+
+        safe_call(
+            cast(Callable[[str, float], None], cache.set),
+            PoolMetrics._KEY_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP.format(poolname=poolname, info='flavor'),  # noqa: FS002
+            datetime.datetime.timestamp(datetime.datetime.utcnow()),
+        )
 
         return Ok(None)
 
@@ -1242,6 +1518,40 @@ class PoolMetrics(PoolMetricsBase):
             self.key_flavor_info_refresh_timestamp
         )
 
+        count = cast(Callable[[str], Optional[bytes]], cache.get)(self.key_image_info_process_cache_hits)
+        self.image_info_process_cache_hits = count if count is None else int(count)
+
+        count = cast(Callable[[str], Optional[bytes]], cache.get)(self.key_image_info_process_cache_misses)
+        self.image_info_process_cache_misses = count if count is None else int(count)
+
+        count = cast(Callable[[str], Optional[bytes]], cache.get)(self.key_image_info_process_cache_evictions)
+        self.image_info_process_cache_evictions = count if count is None else int(count)
+
+        count = cast(Callable[[str], Optional[bytes]], cache.get)(self.key_image_info_process_cache_populated)
+        self.image_info_process_cache_populated = count if count is None else int(count)
+
+        timestamp = cast(Callable[[str], Optional[bytes]], cache.get)(
+            self.key_image_info_process_cache_updated_timestamp
+        )
+        self.image_info_process_cache_updated_timestamp = timestamp if timestamp is None else float(timestamp)
+
+        count = cast(Callable[[str], Optional[bytes]], cache.get)(self.key_flavor_info_process_cache_hits)
+        self.flavor_info_process_cache_hits = count if count is None else int(count)
+
+        count = cast(Callable[[str], Optional[bytes]], cache.get)(self.key_flavor_info_process_cache_misses)
+        self.flavor_info_process_cache_misses = count if count is None else int(count)
+
+        count = cast(Callable[[str], Optional[bytes]], cache.get)(self.key_flavor_info_process_cache_evictions)
+        self.flavor_info_process_cache_evictions = count if count is None else int(count)
+
+        count = cast(Callable[[str], Optional[bytes]], cache.get)(self.key_flavor_info_process_cache_populated)
+        self.flavor_info_process_cache_populated = count if count is None else int(count)
+
+        timestamp = cast(Callable[[str], Optional[bytes]], cache.get)(
+            self.key_flavor_info_process_cache_updated_timestamp
+        )
+        self.flavor_info_process_cache_updated_timestamp = timestamp if timestamp is None else float(timestamp)
+
         # commandname => count
         self.cli_calls = dict(
             get_metric_fields(
@@ -1291,6 +1601,18 @@ class UndefinedPoolMetrics(PoolMetricsBase):
     flavor_info_count: Optional[float]
     flavor_info_updated_timestamp: Optional[float]
 
+    image_info_process_cache_hits: Optional[int]
+    image_info_process_cache_misses: Optional[int]
+    image_info_process_cache_evictions: Optional[int]
+    image_info_process_cache_populated: Optional[int]
+    image_info_process_cache_updated_timestamp: Optional[float]
+
+    flavor_info_process_cache_hits: Optional[int]
+    flavor_info_process_cache_misses: Optional[int]
+    flavor_info_process_cache_evictions: Optional[int]
+    flavor_info_process_cache_populated: Optional[int]
+    flavor_info_process_cache_updated_timestamp: Optional[float]
+
     cli_calls: dict[str, int]
     cli_calls_exit_codes: dict[tuple[str, str, str], int]
     cli_calls_durations: dict[tuple[str, str, str, str], int]
@@ -1320,6 +1642,18 @@ class UndefinedPoolMetrics(PoolMetricsBase):
         self.image_info_updated_timestamp = None
         self.flavor_info_count = None
         self.flavor_info_updated_timestamp = None
+
+        self.image_info_process_cache_hits = None
+        self.image_info_process_cache_misses = None
+        self.image_info_process_cache_evictions = None
+        self.image_info_process_cache_populated = None
+        self.image_info_process_cache_updated_timestamp = None
+
+        self.flavor_info_process_cache_hits = None
+        self.flavor_info_process_cache_misses = None
+        self.flavor_info_process_cache_evictions = None
+        self.flavor_info_process_cache_populated = None
+        self.flavor_info_process_cache_updated_timestamp = None
 
         self.cli_calls = {}
         self.cli_calls_exit_codes = {}
@@ -1508,6 +1842,68 @@ class PoolsMetrics(MetricsBase):
             registry=registry,
         )
 
+        self.POOL_IMAGE_INFO_PROCESS_CACHE_HITS = Gauge(
+            'pool_image_info_process_cache_hits',
+            'Number of hits in the process-level image info cache.',
+            ['pool'],
+            registry=registry,
+        )
+        self.POOL_IMAGE_INFO_PROCESS_CACHE_MISSES = Gauge(
+            'pool_image_info_process_cache_misses',
+            'Number of misses in the process-level image info cache.',
+            ['pool'],
+            registry=registry,
+        )
+        self.POOL_IMAGE_INFO_PROCESS_CACHE_EVICTIONS = Gauge(
+            'pool_image_info_process_cache_evictions',
+            'Number of evictions from the process-level image info cache.',
+            ['pool'],
+            registry=registry,
+        )
+        self.POOL_IMAGE_INFO_PROCESS_CACHE_POPULATED = Gauge(
+            'pool_image_info_process_cache_populated',
+            'Number of populations of the process-level image info cache.',
+            ['pool'],
+            registry=registry,
+        )
+        self.POOL_IMAGE_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP = Gauge(
+            'pool_image_info_process_cache_updated_timestamp',
+            'Last time pool image info process-level cache has been updated.',
+            ['pool'],
+            registry=registry,
+        )
+
+        self.POOL_FLAVOR_INFO_PROCESS_CACHE_HITS = Gauge(
+            'pool_flavor_info_process_cache_hits',
+            'Number of hits in the process-level flavor info cache.',
+            ['pool'],
+            registry=registry,
+        )
+        self.POOL_FLAVOR_INFO_PROCESS_CACHE_MISSES = Gauge(
+            'pool_flavor_info_process_cache_misses',
+            'Number of misses in the process-level flavor info cache.',
+            ['pool'],
+            registry=registry,
+        )
+        self.POOL_FLAVOR_INFO_PROCESS_CACHE_EVICTIONS = Gauge(
+            'pool_flavor_info_process_cache_evictions',
+            'Number of evictions from the process-level flavor info cache.',
+            ['pool'],
+            registry=registry,
+        )
+        self.POOL_FLAVOR_INFO_PROCESS_CACHE_POPULATED = Gauge(
+            'pool_flavor_info_process_cache_populated',
+            'Number of populations of the process-level flavor info cache.',
+            ['pool'],
+            registry=registry,
+        )
+        self.POOL_FLAVOR_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP = Gauge(
+            'pool_flavor_info_process_cache_updated_timestamp',
+            'Last time pool flavor info process-level cache has been updated.',
+            ['pool'],
+            registry=registry,
+        )
+
         self.CLI_CALLS = Counter(
             'cli_calls',
             'Overall total number of CLI commands executed, per pool and command name.',
@@ -1630,6 +2026,38 @@ class PoolsMetrics(MetricsBase):
 
             self.POOL_FLAVOR_INFO_UPDATED_TIMESTAMP.labels(pool=poolname).set(
                 pool_metrics.flavor_info_updated_timestamp or float('NaN')
+            )
+
+            self.POOL_IMAGE_INFO_PROCESS_CACHE_HITS.labels(pool=poolname).set(
+                pool_metrics.image_info_process_cache_hits or float('NaN')
+            )
+            self.POOL_IMAGE_INFO_PROCESS_CACHE_MISSES.labels(pool=poolname).set(
+                pool_metrics.image_info_process_cache_misses or float('NaN')
+            )
+            self.POOL_IMAGE_INFO_PROCESS_CACHE_EVICTIONS.labels(pool=poolname).set(
+                pool_metrics.image_info_process_cache_evictions or float('NaN')
+            )
+            self.POOL_IMAGE_INFO_PROCESS_CACHE_POPULATED.labels(pool=poolname).set(
+                pool_metrics.image_info_process_cache_populated or float('NaN')
+            )
+            self.POOL_IMAGE_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP.labels(pool=poolname).set(
+                pool_metrics.image_info_process_cache_updated_timestamp or float('NaN')
+            )
+
+            self.POOL_FLAVOR_INFO_PROCESS_CACHE_HITS.labels(pool=poolname).set(
+                pool_metrics.flavor_info_process_cache_hits or float('NaN')
+            )
+            self.POOL_FLAVOR_INFO_PROCESS_CACHE_MISSES.labels(pool=poolname).set(
+                pool_metrics.flavor_info_process_cache_misses or float('NaN')
+            )
+            self.POOL_FLAVOR_INFO_PROCESS_CACHE_EVICTIONS.labels(pool=poolname).set(
+                pool_metrics.flavor_info_process_cache_evictions or float('NaN')
+            )
+            self.POOL_FLAVOR_INFO_PROCESS_CACHE_POPULATED.labels(pool=poolname).set(
+                pool_metrics.flavor_info_process_cache_populated or float('NaN')
+            )
+            self.POOL_FLAVOR_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP.labels(pool=poolname).set(
+                pool_metrics.flavor_info_process_cache_updated_timestamp or float('NaN')
             )
 
             for commandname, count in pool_metrics.cli_calls.items():
