@@ -434,6 +434,7 @@ KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE: Knob[SizeType] = Knob(
     cast_from_str=parse_size,
     default=UNITS('32 MiB'),
     default_label='32 MiB',
+    cast_to_str=str,
 )
 
 KNOB_LOGGING_CLI_OUTPUT: Knob[bool] = Knob(
