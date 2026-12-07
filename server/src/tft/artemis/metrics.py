@@ -1187,12 +1187,13 @@ class PoolMetrics(PoolMetricsBase):
     @staticmethod
     @with_context
     def inc_image_info_process_cache_populated(
-        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+        poolname: str, now: datetime.datetime, logger: gluetool.log.ContextAdapter, cache: redis.Redis
     ) -> Result[None, Failure]:
         """
         Increase the number of in-process image info cache populations by 1.
 
         :param poolname: pool that provided the instance.
+        :param now: the "now" timestamp to record.
         :param logger: logger to use for logging.
         :param cache: cache instance to use for cache access.
         :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
@@ -1204,15 +1205,18 @@ class PoolMetrics(PoolMetricsBase):
             PoolMetrics._KEY_INFO_PROCESS_CACHE_POPULATED.format(poolname=poolname, info='image'),  # noqa: FS002
         )
 
-        return Ok(None)
+        return PoolMetrics.inc_image_info_process_cache_updated_timestamp(poolname, now)
 
     @staticmethod
     @with_context
-    def inc_image_info_process_cache_updated_timestamp(poolname: str, cache: redis.Redis) -> Result[None, Failure]:
+    def inc_image_info_process_cache_updated_timestamp(
+        poolname: str, now: datetime.datetime, cache: redis.Redis
+    ) -> Result[None, Failure]:
         """
         Update "latest updated" timestamp of pool flavor info process-level cache to current time.
 
         :param poolname: pool whose cache has been updated.
+        :param now: the "now" timestamp to record.
         :param cache: cache instance to use for cache access.
         :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
         """
@@ -1220,7 +1224,7 @@ class PoolMetrics(PoolMetricsBase):
         safe_call(
             cast(Callable[[str, float], None], cache.set),
             PoolMetrics._KEY_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP.format(poolname=poolname, info='image'),  # noqa: FS002
-            datetime.datetime.timestamp(datetime.datetime.utcnow()),
+            datetime.datetime.timestamp(now),
         )
 
         return Ok(None)
@@ -1294,12 +1298,13 @@ class PoolMetrics(PoolMetricsBase):
     @staticmethod
     @with_context
     def inc_flavor_info_process_cache_populated(
-        poolname: str, logger: gluetool.log.ContextAdapter, cache: redis.Redis
+        poolname: str, now: datetime.datetime, logger: gluetool.log.ContextAdapter, cache: redis.Redis
     ) -> Result[None, Failure]:
         """
         Increase the number of in-process flavor info cache populations by 1.
 
         :param poolname: pool that provided the instance.
+        :param now: the "now" timestamp to record.
         :param logger: logger to use for logging.
         :param cache: cache instance to use for cache access.
         :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
@@ -1311,15 +1316,18 @@ class PoolMetrics(PoolMetricsBase):
             PoolMetrics._KEY_INFO_PROCESS_CACHE_POPULATED.format(poolname=poolname, info='flavor'),  # noqa: FS002
         )
 
-        return Ok(None)
+        return PoolMetrics.inc_flavor_info_process_cache_updated_timestamp(poolname, now)
 
     @staticmethod
     @with_context
-    def inc_flavor_info_process_cache_updated_timestamp(poolname: str, cache: redis.Redis) -> Result[None, Failure]:
+    def inc_flavor_info_process_cache_updated_timestamp(
+        poolname: str, now: datetime.datetime, cache: redis.Redis
+    ) -> Result[None, Failure]:
         """
         Update "latest updated" timestamp of pool flavor info process-level cache to current time.
 
         :param poolname: pool whose cache has been updated.
+        :param now: the "now" timestamp to record.
         :param cache: cache instance to use for cache access.
         :returns: ``None`` on success, :py:class:`Failure` instance otherwise.
         """
@@ -1327,7 +1335,7 @@ class PoolMetrics(PoolMetricsBase):
         safe_call(
             cast(Callable[[str, float], None], cache.set),
             PoolMetrics._KEY_INFO_PROCESS_CACHE_UPDATED_TIMESTAMP.format(poolname=poolname, info='flavor'),  # noqa: FS002
-            datetime.datetime.timestamp(datetime.datetime.utcnow()),
+            datetime.datetime.timestamp(now),
         )
 
         return Ok(None)

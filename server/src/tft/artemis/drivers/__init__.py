@@ -1624,8 +1624,19 @@ def create_sanitize_tags(
     return _sanitize_tags
 
 
-IMAGE_INFO_CACHE = ObjectCache()
-FLAVOR_INFO_CACHE = ObjectCache()
+IMAGE_INFO_CACHE = ObjectCache(
+    on_hit=PoolMetrics.inc_image_info_process_cache_hits,
+    on_miss=PoolMetrics.inc_image_info_process_cache_misses,
+    on_eviction=PoolMetrics.inc_image_info_process_cache_evictions,
+    on_populate=PoolMetrics.inc_image_info_process_cache_populated,
+)
+
+FLAVOR_INFO_CACHE = ObjectCache(
+    on_hit=PoolMetrics.inc_flavor_info_process_cache_hits,
+    on_miss=PoolMetrics.inc_flavor_info_process_cache_misses,
+    on_eviction=PoolMetrics.inc_flavor_info_process_cache_evictions,
+    on_populate=PoolMetrics.inc_flavor_info_process_cache_populated,
+)
 
 
 InstanceT = TypeVar('InstanceT', bound='Instance', covariant=True)  # noqa: PLC0105

@@ -1211,7 +1211,7 @@ class CacheManager:
             if method is None:
                 raise errors.NoSuchEntityError(message='Pool does not support this type of information')
 
-            r_infos = method()
+            r_infos = method(logger)
 
             if r_infos.is_error:
                 raise errors.InternalServerError(
