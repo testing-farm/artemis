@@ -304,7 +304,7 @@ def test_register_pool_dispatcher_actors_no_groups() -> None:
 def test_register_pool_dispatcher_actors_groups_add_catchall() -> None:
     namespace: dict[str, Any] = {}
 
-    groups = tft.artemis.tasks.parse_dispatcher_groups('ibmcloud-.*:0/27 * * * *;aws-.*:*/5 * * * *')
+    groups = tft.artemis.tasks.parse_dispatcher_groups('ibmcloud-.*:*/27 * * * *;aws-.*:*/5 * * * *')
 
     tft.artemis.tasks.register_pool_dispatcher_actors(
         namespace,
@@ -346,7 +346,7 @@ def test_get_knobs_serializes_dispatcher_groups_to_json(
 
     # Pretend the knob was configured (via envvar or DB) with a non-empty set of groups, so its value is the parsed,
     # rich form rather than the empty default - this is what triggers the serialization problem.
-    raw = 'ibmcloud-.*:0/27 * * * *;aws-.*:*/5 * * * *'
+    raw = 'ibmcloud-.*:*/27 * * * *;aws-.*:*/5 * * * *'
     configured = tft.artemis.tasks.parse_dispatcher_groups(raw)
     assert configured  # sanity: the knob value is actually non-empty
     monkeypatch.setattr(KNOB_REFRESH_POOL_FLAVOR_INFO_GROUPS, 'static_value', configured)
@@ -375,7 +375,7 @@ def test_get_knobs_serializes_dispatcher_groups_to_json(
         (None, ['dummy_refresh_dispatcher']),
         # Groups: one indexed actor per group, plus the implicit catch-all.
         (
-            'aws-.*:*/5 * * * *;ibmcloud-.*:0/27 * * * *',
+            'aws-.*:*/5 * * * *;ibmcloud-.*:*/27 * * * *',
             [
                 'dummy_refresh_dispatcher_0',
                 'dummy_refresh_dispatcher_1',
