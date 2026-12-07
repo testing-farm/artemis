@@ -45,7 +45,7 @@ KNOB_REFRESH_POOL_IMAGE_INFO_GROUPS: Knob[list[DispatcherGroup]] = Knob(
     """
     Image info refresh groups, as a semicolon-separated list of `PATTERN:CRONTAB` entries, where
     `PATTERN` is a regular expression matched against pool names, and `CRONTAB` is a Cron-like schedule.
-    For example, `ibmcloud-.*:0/27 * * * *`. Groups are independent, so patterns should be kept disjoint. Pools
+    For example, `ibmcloud-.*:*/27 * * * *`. Groups are independent, so patterns should be kept disjoint. Pools
     matching no group are refreshed by an implicit catch-all on the plain schedule knob, so no explicit catch-all
     group is needed. Empty (the default) means a single group refreshing all pools on the plain schedule knob.
     """,
