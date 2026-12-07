@@ -25,7 +25,7 @@ ENVIRONMENT_SCHEMAS: dict[str, JSONSchemaType] = {}
 API_MILESTONES: list[tuple[str, list[str]]] = [
     # DROPPED: environment spot_instance field (originally planned as v0.0.90)
     (
-        'v0.0.96',
+        'v0.0.97',
         [
             # For lazy clients who don't care about the version, our most current API version should add
             # `/current` redirected to itself.
