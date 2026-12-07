@@ -1,7 +1,9 @@
 # Copyright Contributors to the Testing Farm project.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import logging
+import re
 import unittest
 from typing import Any, cast
 from unittest.mock import MagicMock, call
@@ -144,7 +146,7 @@ def test_task_core_ok(
 
     run_doer.assert_has_calls(
         [
-            call(task_logger, db, session, doer, doer.actor_name, *doer_args),
+            call(task_logger, db, session, doer, doer.actor_name, *doer_args, fallback_actor_name=None),
             call().is_ok.__bool__(),
             call().unwrap(),
         ]
@@ -260,6 +262,207 @@ def test_mark_note_poolname(mockpatch: MockPatcher, workspace: tft.artemis.tasks
     )
 
     assert workspace.spice_details['poolname'] == workspace.gr.poolname
+
+
+def test_pools_matching_name_exclude(workspace: tft.artemis.tasks.Workspace) -> None:
+    workspace.pools = cast(
+        Any,
+        [MagicMock(poolname=name) for name in ('ibmcloud-s390x', 'ibmcloud-x86', 'aws-1', 'azure-fast')],
+    )
+
+    # A normal group: only the include pattern applies.
+    assert sorted(pool.poolname for pool in workspace.pools_matching_name(re.compile('ibmcloud-.*'))) == [
+        'ibmcloud-s390x',
+        'ibmcloud-x86',
+    ]
+
+    # The catch-all: everything, minus the pools every configured group matches.
+    assert sorted(
+        pool.poolname
+        for pool in workspace.pools_matching_name(re.compile('.*'), [re.compile('ibmcloud-.*'), re.compile('aws-.*')])
+    ) == ['azure-fast']
+
+
+@pytest.mark.usefixtures('broker')
+def test_register_pool_dispatcher_actors_no_groups() -> None:
+    namespace: dict[str, Any] = {}
+
+    tft.artemis.tasks.register_pool_dispatcher_actors(
+        namespace,
+        base_actor_name='dummy_dispatcher',
+        taskname='dummy-dispatcher',
+        doer=cast(Any, MagicMock(name='doer', __name__='doer')),
+        groups=[],
+        default_schedule='*/5 * * * *',
+    )
+
+    # No groups configured preserves the original behavior: a single actor under the bare base name, no catch-all.
+    assert sorted(namespace) == ['dummy_dispatcher']
+
+
+@pytest.mark.usefixtures('broker')
+def test_register_pool_dispatcher_actors_groups_add_catchall() -> None:
+    namespace: dict[str, Any] = {}
+
+    groups = tft.artemis.tasks.parse_dispatcher_groups('ibmcloud-.*:0/27 * * * *;aws-.*:*/5 * * * *')
+
+    tft.artemis.tasks.register_pool_dispatcher_actors(
+        namespace,
+        base_actor_name='dummy_dispatcher',
+        taskname='dummy-dispatcher',
+        doer=cast(Any, MagicMock(name='doer', __name__='doer')),
+        groups=groups,
+        default_schedule='*/5 * * * *',
+    )
+
+    # One indexed actor per configured group, plus an implicit catch-all under `_rest` refreshing uncovered pools.
+    assert sorted(namespace) == ['dummy_dispatcher_0', 'dummy_dispatcher_1', 'dummy_dispatcher_rest']
+
+
+@pytest.mark.usefixtures('schema_actual')
+def test_get_knobs_serializes_dispatcher_groups_to_json(
+    logger: gluetool.log.ContextAdapter,
+    db: tft.artemis.db.DB,
+    monkeypatch: _pytest.monkeypatch.MonkeyPatch,
+) -> None:
+    """
+    Listing knobs over the API must yield a JSON-serializable response even when a pool-refresh dispatcher-groups
+    knob is configured.
+
+    Such a knob holds its value as the parsed, rich form ``list[tuple[re.Pattern, periodiq.CronSpec]]`` (see
+    :py:func:`tft.artemis.tasks.parse_dispatcher_groups`). Neither ``re.Pattern`` nor ``periodiq.CronSpec`` is
+    JSON-serializable on its own, so without special handling ``get_knobs`` produces a response that Pydantic cannot
+    serialize, and ``GET /knobs`` fails with ``PydanticSerializationError``.
+
+    This test drives the real ``get_knobs`` path and asserts the whole response survives JSON serialization. It is
+    agnostic to *how* the value is made JSON-safe - it only pins the observable behavior.
+    """
+
+    from pydantic import TypeAdapter
+
+    from tft.artemis.api.models import KnobResponse
+    from tft.artemis.api.routers import KnobManager
+    from tft.artemis.tasks.refresh_pool_flavor_info_dispatcher import KNOB_REFRESH_POOL_FLAVOR_INFO_GROUPS
+
+    # Pretend the knob was configured (via envvar or DB) with a non-empty set of groups, so its value is the parsed,
+    # rich form rather than the empty default - this is what triggers the serialization problem.
+    raw = 'ibmcloud-.*:0/27 * * * *;aws-.*:*/5 * * * *'
+    configured = tft.artemis.tasks.parse_dispatcher_groups(raw)
+    assert configured  # sanity: the knob value is actually non-empty
+    monkeypatch.setattr(KNOB_REFRESH_POOL_FLAVOR_INFO_GROUPS, 'static_value', configured)
+
+    responses = KnobManager(db).get_knobs(logger)
+
+    # Mirror what the API does with the handler's return value: serialize it to JSON. Must not raise.
+    dumped = TypeAdapter(list[KnobResponse]).dump_json(responses)
+
+    # ... and the value must survive serialization without being lost or mangled: the serialized knob value must
+    # round-trip back into the same groups. This rejects a "fix" that merely str()s the rich value into garbage.
+    payload = {entry['name']: entry['value'] for entry in json.loads(dumped)}
+    serialized_value = payload[KNOB_REFRESH_POOL_FLAVOR_INFO_GROUPS.knobname]
+    assert isinstance(serialized_value, str)
+
+    roundtripped = tft.artemis.tasks.parse_dispatcher_groups(serialized_value)
+    assert [pattern.pattern for pattern, _ in roundtripped] == [pattern.pattern for pattern, _ in configured]
+    assert [str(schedule) for _, schedule in roundtripped] == [str(schedule) for _, schedule in configured]
+
+
+@pytest.mark.usefixtures('broker')
+@pytest.mark.parametrize(
+    ('groups_spec', 'actor_names'),
+    [
+        # No groups: a single default actor under the bare base name.
+        (None, ['dummy_refresh_dispatcher']),
+        # Groups: one indexed actor per group, plus the implicit catch-all.
+        (
+            'aws-.*:*/5 * * * *;ibmcloud-.*:0/27 * * * *',
+            [
+                'dummy_refresh_dispatcher_0',
+                'dummy_refresh_dispatcher_1',
+                'dummy_refresh_dispatcher_rest',
+            ],
+        ),
+    ],
+    ids=['no-groups', 'groups'],
+)
+def test_dispatcher_actor_taskcall_from_scheduled_message(
+    broker: dramatiq.broker.Broker,
+    groups_spec: Any,
+    actor_names: list[str],
+) -> None:
+    # The generated dispatcher actors bind their per-group values as default arguments of `_entry`, so
+    # `inspect.signature(actor.fn)` counts those parameters. periodiq, however, schedules these actors with no
+    # arguments (`actor.send_with_options(scheduled_at=...)`), so the emitted message carries an empty `args`.
+    # `TaskCall` is built from that message in `task_core` and in the metrics/worker-traffic middleware, so it
+    # must construct successfully from an argument-less scheduled message - otherwise every dispatcher run raises
+    # before reaching the doer.
+    namespace: dict[str, Any] = {}
+
+    groups = tft.artemis.tasks.parse_dispatcher_groups(groups_spec) if groups_spec is not None else []
+
+    tft.artemis.tasks.register_pool_dispatcher_actors(
+        namespace,
+        base_actor_name='dummy_refresh_dispatcher',
+        taskname='dummy-refresh-dispatcher',
+        doer=cast(Any, MagicMock(name='doer', __name__='doer')),
+        groups=groups,
+        default_schedule='*/5 * * * *',
+    )
+
+    assert sorted(namespace) == sorted(actor_names)
+
+    for actor_name in actor_names:
+        actor = namespace[actor_name]
+
+        # Exactly the message periodiq emits for a scheduled actor: the actor name, no arguments.
+        message: dramatiq.Message[None] = dramatiq.Message(
+            queue_name=actor.queue_name,
+            actor_name=actor.actor_name,
+            args=(),
+            kwargs={},
+            options={},
+        )
+
+        task_call = tft.artemis.tasks.TaskCall.from_message_proxy(broker, dramatiq.MessageProxy(message))
+
+        assert task_call.actor is actor
+        assert task_call.args == ()
+
+
+def test_actor_control_value_fallback(monkeypatch: _pytest.monkeypatch.MonkeyPatch) -> None:
+    for var in ('ARTEMIS_ACTOR_DUMMY_DISPATCHER_0_QUEUE', 'ARTEMIS_ACTOR_DUMMY_DISPATCHER_QUEUE'):
+        monkeypatch.delenv(var, raising=False)
+
+    # The actor's own var wins over the fallback.
+    monkeypatch.setenv('ARTEMIS_ACTOR_DUMMY_DISPATCHER_0_QUEUE', 'own')
+    monkeypatch.setenv('ARTEMIS_ACTOR_DUMMY_DISPATCHER_QUEUE', 'base')
+    assert (
+        tft.artemis.tasks.actor_control_value(
+            'dummy_dispatcher_0', 'QUEUE', 'def', fallback_actor_name='dummy_dispatcher'
+        )
+        == 'own'
+    )
+
+    # With the actor's own var unset, the base actor name's var applies - existing overrides keep working.
+    monkeypatch.delenv('ARTEMIS_ACTOR_DUMMY_DISPATCHER_0_QUEUE')
+    assert (
+        tft.artemis.tasks.actor_control_value(
+            'dummy_dispatcher_0', 'QUEUE', 'def', fallback_actor_name='dummy_dispatcher'
+        )
+        == 'base'
+    )
+
+    # Without a fallback name the base var is ignored; only the actor's own var or the default apply.
+    assert tft.artemis.tasks.actor_control_value('dummy_dispatcher_0', 'QUEUE', 'def') == 'def'
+
+    # Neither var set: the default is used.
+    monkeypatch.delenv('ARTEMIS_ACTOR_DUMMY_DISPATCHER_QUEUE')
+    assert (
+        tft.artemis.tasks.actor_control_value(
+            'dummy_dispatcher_0', 'QUEUE', 'def', fallback_actor_name='dummy_dispatcher'
+        )
+        == 'def'
+    )
 
 
 def test_mark_note_poolname_error_noop(mockpatch: MockPatcher, workspace: tft.artemis.tasks.Workspace) -> None:
