@@ -15,7 +15,7 @@ import functools
 import hashlib
 import re
 import string
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from typing import Optional
 
 #: Hash length used when a string is shortened by :py:attr:`ShorteningMethod.HASH`.
@@ -116,6 +116,50 @@ class StringSanitizer:
             return value
 
         return self._shorten(value, self.max_length)
+
+
+@dataclasses.dataclass(frozen=True)
+class TagsSanitizer:
+    """
+    Rules a backend imposes on tags - key/value pairs.
+
+    Each key is sanitized by :py:attr:`key_sanitizer` and each value by :py:attr:`value_sanitizer`. On top of the
+    per-field rules, the combined length of ``key + delimiter + value`` can be capped by
+    :py:attr:`max_key_value_length`, trimming the value - or the key, if the key alone exceeds the limit.
+    """
+
+    key_sanitizer: StringSanitizer
+
+    value_sanitizer: StringSanitizer
+
+    max_key_value_length: Optional[int] = None
+
+    delim_len: int = 1
+
+    delim_optional: bool = False
+
+    def __call__(self, tags: Mapping[str, Optional[str]]) -> Generator[tuple[str, str], None, None]:
+        """Sanitize tags by replacing disallowed characters and truncating keys and values."""
+
+        for name, value in tags.items():
+            name = self.key_sanitizer(name)
+            value = self.value_sanitizer(value if value is not None else '')
+
+            if self.max_key_value_length is not None:
+                if len(name) + self.delim_len > self.max_key_value_length:
+                    # The key alone exceeds the limit: trim it, and drop the value. An optional delimiter is not
+                    # present without a value, so it is not counted here.
+                    key_len = min(
+                        len(name),
+                        self.max_key_value_length - (0 if self.delim_optional else self.delim_len),
+                    )
+                    name = name[:key_len]
+                    value = ''
+
+                elif len(name) + len(value) + self.delim_len > self.max_key_value_length:
+                    value = value[: self.max_key_value_length - len(name) - self.delim_len]
+
+            yield name, value
 
 
 #: Leaves every string unchanged.
