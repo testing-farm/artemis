@@ -37,6 +37,8 @@ from returns.result import Failure as _Error, Result as _Result, Success as _Ok
 from tmt.hardware import UNITS, Operator
 from typing_extensions import TypedDict
 
+from tft.artemis.drivers.sanitizers import StringSanitizer, TagsSanitizer
+
 from .. import (
     Failure,
     JSONType,
@@ -85,7 +87,6 @@ from . import (
     Tags,
     WatchdogState,
     create_error_cause_extractor,
-    create_sanitize_tags,
     guest_log_updater,
     run_cli_tool,
 )
@@ -1446,16 +1447,25 @@ def create_network_interfaces(
     return Ok(r_nics.unwrap())
 
 
-_sanitize_tags = create_sanitize_tags(
-    allowed_charset=TAG_VALUE_ALLOWED_CHARACTERS,
-    allowed_key_charset=TAG_KEY_ALLOWED_CHARACTERS,
-    max_key_length=TAG_KEY_MAX_LENGTH,
-    max_value_length=TAG_VALUE_MAX_LENGTH,
-    tag_chars_mapping={
-        '"': '<quote>',
-        "'": '<singlequote>',
-        '\\': '<backslash>',
-    },
+_sanitize_tags = TagsSanitizer(
+    key_sanitizer=StringSanitizer(
+        allowed_charset=TAG_KEY_ALLOWED_CHARACTERS,
+        max_length=TAG_KEY_MAX_LENGTH,
+        chars_mapping={
+            '"': '<quote>',
+            "'": '<singlequote>',
+            '\\': '<backslash>',
+        },
+    ),
+    value_sanitizer=StringSanitizer(
+        allowed_charset=TAG_VALUE_ALLOWED_CHARACTERS,
+        max_length=TAG_VALUE_MAX_LENGTH,
+        chars_mapping={
+            '"': '<quote>',
+            "'": '<singlequote>',
+            '\\': '<backslash>',
+        },
+    ),
 )
 
 

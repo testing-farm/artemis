@@ -20,6 +20,8 @@ from returns.pipeline import is_successful
 from returns.result import Failure as _Error, Result as _Result, Success as _Ok
 from tmt.hardware import UNITS
 
+from tft.artemis.drivers.sanitizers import StringSanitizer, TagsSanitizer
+
 from .. import Failure, rewrap_to_gluetool
 from ..db import GuestRequest, Transaction
 from ..environment import Flavor, FlavorBoot, FlavorCpu, FlavorNetworks, FlavorVirtualization, SizeType
@@ -47,7 +49,6 @@ from . import (
     SerializedPoolResourcesIDs,
     Tags,
     create_error_cause_extractor,
-    create_sanitize_tags,
 )
 
 KNOB_ENVIRONMENT_TO_IMAGE_MAPPING_FILEPATH: Knob[str] = Knob(
@@ -85,10 +86,9 @@ LABEL_KEY_MAX_LENGTH = 63
 LABEL_VALUE_MAX_LENGTH = 63
 LABEL_ALLOWED_CHARACTERS = string.ascii_lowercase + string.digits + '_-'
 
-_sanitize_tags = create_sanitize_tags(
-    allowed_charset=LABEL_ALLOWED_CHARACTERS,
-    max_key_length=LABEL_KEY_MAX_LENGTH,
-    max_value_length=LABEL_VALUE_MAX_LENGTH,
+_sanitize_tags = TagsSanitizer(
+    key_sanitizer=StringSanitizer(allowed_charset=LABEL_ALLOWED_CHARACTERS, max_length=LABEL_KEY_MAX_LENGTH),
+    value_sanitizer=StringSanitizer(allowed_charset=LABEL_ALLOWED_CHARACTERS, max_length=LABEL_VALUE_MAX_LENGTH),
 )
 
 

@@ -33,8 +33,8 @@ from tft.artemis.drivers import (
     ResourceCreationRequest,
     ResourceManager,
     Tags,
-    create_sanitize_tags,
 )
+from tft.artemis.drivers.sanitizers import StringSanitizer, TagsSanitizer
 
 from ... import Failure, rewrap_to_gluetool
 from ...db import GuestRequest, Transaction
@@ -145,8 +145,9 @@ class InstanceCreationOutcome(ResourceCreationOutcome[IBMCloudInstanceT]):
     image: PoolImageInfo
 
 
-_sanitize_tags = create_sanitize_tags(
-    allowed_charset=TAG_ALLOWED_CHARACTERS,
+_sanitize_tags = TagsSanitizer(
+    key_sanitizer=StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS),
+    value_sanitizer=StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS),
     max_key_value_length=TAG_MAX_LENGTH,
     delim_len=1,
     delim_optional=True,
