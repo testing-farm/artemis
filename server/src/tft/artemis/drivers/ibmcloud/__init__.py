@@ -151,7 +151,7 @@ _tag_value_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS, l
 _sanitize_tags = TagsSanitizer(
     key_sanitizer=_tag_name_sanitizer,
     value_sanitizer=_tag_value_sanitizer,
-    max_key_value_length=TAG_MAX_LENGTH,
+    max_tag_length=TAG_MAX_LENGTH,
     delim_len=1,
     delim_optional=True,
 )

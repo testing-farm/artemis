@@ -41,7 +41,8 @@ class StringSanitizer:
     Rules a backend imposes on a kind of string.
 
     Rules are applied in the following order: lowercasing, character replacement, stripping of edge characters,
-    adding a leading letter, shortening.
+    adding a leading letter, shortening. Edge characters are stripped once more after shortening, since
+    shortening can expose a forbidden character the first strip could not reach.
     """
 
     #: Characters allowed in the string.
@@ -117,7 +118,14 @@ class StringSanitizer:
         if self.max_length is None or len(value) <= self.max_length:
             return value
 
-        return self._shorten(value, self.max_length)
+        value = self._shorten(value, self.max_length)
+
+        # Shortening can expose a forbidden edge character the earlier strip could not reach, e.g. truncating
+        # 'abc-def' to length 4 yields 'abc-'. Strip again to keep the edges clean.
+        if self.strip_chars:
+            value = value.strip(self.strip_chars)
+
+        return value
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,14 +135,14 @@ class TagsSanitizer:
 
     Each key is sanitized by :py:attr:`key_sanitizer` and each value by :py:attr:`value_sanitizer`. On top of the
     per-field rules, the combined length of ``key + delimiter + value`` can be capped by
-    :py:attr:`max_key_value_length`, trimming the value - or the key, if the key alone exceeds the limit.
+    :py:attr:`max_tag_length`, trimming the value - or the key, if the key alone exceeds the limit.
     """
 
     key_sanitizer: StringSanitizer
 
     value_sanitizer: StringSanitizer
 
-    max_key_value_length: Optional[int] = None
+    max_tag_length: Optional[int] = None
 
     delim_len: int = 1
 
@@ -147,19 +155,19 @@ class TagsSanitizer:
             name = self.key_sanitizer(name)
             value = self.value_sanitizer(value if value is not None else '')
 
-            if self.max_key_value_length is not None:
-                if len(name) + self.delim_len > self.max_key_value_length:
+            if self.max_tag_length is not None:
+                if len(name) + self.delim_len > self.max_tag_length:
                     # The key alone exceeds the limit: trim it, and drop the value. An optional delimiter is not
                     # present without a value, so it is not counted here.
                     key_len = min(
                         len(name),
-                        self.max_key_value_length - (0 if self.delim_optional else self.delim_len),
+                        self.max_tag_length - (0 if self.delim_optional else self.delim_len),
                     )
                     name = name[:key_len]
                     value = ''
 
-                elif len(name) + len(value) + self.delim_len > self.max_key_value_length:
-                    value = value[: self.max_key_value_length - len(name) - self.delim_len]
+                elif len(name) + len(value) + self.delim_len > self.max_tag_length:
+                    value = value[: self.max_tag_length - len(name) - self.delim_len]
 
             yield name, value
 

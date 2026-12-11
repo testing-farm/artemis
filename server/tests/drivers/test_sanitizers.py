@@ -95,6 +95,19 @@ def test_truncate_shorter_than_limit_unchanged() -> None:
     assert StringSanitizer(max_length=10)('abc') == 'abc'
 
 
+def test_truncate_strips_newly_exposed_edge_char() -> None:
+    # Truncation can expose a forbidden edge char the first strip could not reach: 'abc-def'[:4] == 'abc-'.
+    assert StringSanitizer(strip_chars='-', max_length=4)('abc-def') == 'abc'
+
+
+def test_hash_shortening_strips_newly_exposed_edge_char() -> None:
+    # The hashed result ends in the digest, but a custom strip_chars can still catch its trailing char.
+    value = 'a' * 30
+    digest = hashlib.sha1(value.encode()).hexdigest()[:HASH_LENGTH]  # noqa: S324
+    result = StringSanitizer(strip_chars=digest[-1], max_length=20, shortening=ShorteningMethod.HASH)(value)
+    assert not result.endswith(digest[-1])
+
+
 def test_hash_shortening_length_and_shape() -> None:
     value = 'a' * 30
     result = StringSanitizer(max_length=20, shortening=ShorteningMethod.HASH)(value)
