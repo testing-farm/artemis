@@ -87,7 +87,9 @@ class StringSanitizer:
         if self.shortening == ShorteningMethod.TRUNCATE:
             return value[:max_length]
 
-        digest = hashlib.sha1(value.encode()).hexdigest()[:HASH_LENGTH]  # noqa: S324
+        # The digest never grows the string past the limit: with no room for a head it is the whole result, so
+        # it must itself fit within max_length.
+        digest = hashlib.sha1(value.encode()).hexdigest()[: min(HASH_LENGTH, max_length)]  # noqa: S324
         head = value[: max(max_length - HASH_LENGTH - 1, 0)].rstrip('-')
 
         return f'{head}-{digest}' if head else digest

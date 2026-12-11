@@ -115,8 +115,20 @@ def test_hash_shortening_distinguishes_shared_prefix() -> None:
 
 def test_hash_shortening_tiny_limit_is_digest_only() -> None:
     value = 'abcdefghij'
-    result = StringSanitizer(max_length=4, shortening=ShorteningMethod.HASH)(value)
-    assert result == hashlib.sha1(value.encode()).hexdigest()[:HASH_LENGTH]  # noqa: S324
+    max_length = 4
+    result = StringSanitizer(max_length=max_length, shortening=ShorteningMethod.HASH)(value)
+    # No room for a head: the result is the digest, clamped to max_length.
+    assert result == hashlib.sha1(value.encode()).hexdigest()[:max_length]  # noqa: S324
+    assert len(result) <= max_length
+
+
+def test_hash_shortening_respects_tiny_limit() -> None:
+    # The digest alone is HASH_LENGTH chars; shortening must never exceed max_length, even when
+    # max_length is smaller than HASH_LENGTH.
+    value = 'abcdefghij'
+    max_length = 4
+    result = StringSanitizer(max_length=max_length, shortening=ShorteningMethod.HASH)(value)
+    assert len(result) <= max_length
 
 
 def test_default_charset_is_printable() -> None:
