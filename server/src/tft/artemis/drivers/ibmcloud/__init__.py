@@ -145,9 +145,12 @@ class InstanceCreationOutcome(ResourceCreationOutcome[IBMCloudInstanceT]):
     image: PoolImageInfo
 
 
+_tag_name_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS, lowercase=True, max_length=TAG_MAX_LENGTH)
+_tag_value_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS, lowercase=True)
+
 _sanitize_tags = TagsSanitizer(
-    key_sanitizer=StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS),
-    value_sanitizer=StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS),
+    key_sanitizer=_tag_name_sanitizer,
+    value_sanitizer=_tag_value_sanitizer,
     max_key_value_length=TAG_MAX_LENGTH,
     delim_len=1,
     delim_optional=True,
@@ -162,9 +165,7 @@ def _sanitize_tag_name(name: str) -> str:
     Artemis configuration is not necessarily the tag name the cloud ends up storing.
     """
 
-    sanitized_name, _ = next(iter(_sanitize_tags({name: ''})))
-
-    return sanitized_name.lower()
+    return _tag_name_sanitizer(name)
 
 
 def _sanitize_flavor_tag_value(flavor_tag: str, flavor_name: str) -> str:
@@ -180,7 +181,7 @@ def _sanitize_flavor_tag_value(flavor_tag: str, flavor_name: str) -> str:
 
     _, tag_value = next(iter(_sanitize_tags({flavor_tag: flavor_name})))
 
-    return tag_value.lower()
+    return tag_value
 
 
 def _map_flavor_names_by_tag_value(flavor_tag: str, flavor_names: list[str]) -> tuple[dict[str, str], set[str]]:
