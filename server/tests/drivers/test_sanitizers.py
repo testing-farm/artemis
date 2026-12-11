@@ -197,7 +197,7 @@ def test_tags_combined_limit_trims_value() -> None:
     sanitizer = TagsSanitizer(
         key_sanitizer=StringSanitizer(),
         value_sanitizer=StringSanitizer(),
-        max_key_value_length=6,
+        max_tag_length=6,
     )
     # 'key' (3) + delim (1) + value -> value trimmed to 6 - 3 - 1 = 2.
     assert list(sanitizer({'key': 'value'})) == [('key', 'va')]
@@ -207,7 +207,7 @@ def test_tags_combined_limit_long_key_drops_value() -> None:
     sanitizer = TagsSanitizer(
         key_sanitizer=StringSanitizer(),
         value_sanitizer=StringSanitizer(),
-        max_key_value_length=5,
+        max_tag_length=5,
     )
     # 'longkey' (7) + delim (1) > 5 -> key trimmed to 5 - 1 = 4, value dropped.
     assert list(sanitizer({'longkey': 'value'})) == [('long', '')]
@@ -217,7 +217,7 @@ def test_tags_combined_limit_long_key_delim_optional() -> None:
     sanitizer = TagsSanitizer(
         key_sanitizer=StringSanitizer(),
         value_sanitizer=StringSanitizer(),
-        max_key_value_length=5,
+        max_tag_length=5,
         delim_optional=True,
     )
     # Optional delimiter is not counted when trimming a lone over-long key -> key trimmed to 5.
