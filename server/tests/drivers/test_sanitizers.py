@@ -145,9 +145,8 @@ def test_pattern_cached_property_reusable() -> None:
 
 # TagsSanitizer -------------------------------------------------------------
 #
-# These assert the intended behaviour: delegate per-field sanitization to the two StringSanitizers, then cap the
-# combined ``key + delimiter + value`` length. They currently fail against the broken WIP class and document the
-# contract its fix must satisfy.
+# These assert the contract: delegate per-field sanitization to the two StringSanitizers, then cap the combined
+# ``key + delimiter + value`` length.
 
 
 def test_tags_applies_key_and_value_sanitizers() -> None:
