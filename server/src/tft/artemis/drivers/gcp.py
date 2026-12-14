@@ -20,8 +20,6 @@ from returns.pipeline import is_successful
 from returns.result import Failure as _Error, Result as _Result, Success as _Ok
 from tmt.hardware import UNITS
 
-from tft.artemis.drivers.sanitizers import StringSanitizer, TagsSanitizer
-
 from .. import Failure, rewrap_to_gluetool
 from ..db import GuestRequest, Transaction
 from ..environment import Flavor, FlavorBoot, FlavorCpu, FlavorNetworks, FlavorVirtualization, SizeType
@@ -50,6 +48,7 @@ from . import (
     Tags,
     create_error_cause_extractor,
 )
+from ._sanitizers import StringSanitizer, TagsSanitizer
 
 KNOB_ENVIRONMENT_TO_IMAGE_MAPPING_FILEPATH: Knob[str] = Knob(
     'gcp.mapping.environment-to-image.pattern-map.filepath',

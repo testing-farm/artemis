@@ -6,7 +6,7 @@ import string
 
 import pytest
 
-from tft.artemis.drivers.sanitizers import (
+from tft.artemis.drivers._sanitizers import (
     HASH_LENGTH,
     NOOP_SANITIZER,
     ShorteningMethod,
@@ -150,7 +150,7 @@ def test_default_charset_is_printable() -> None:
     assert StringSanitizer()(string.ascii_letters) == string.ascii_letters
 
 
-def test_pattern_cached_property_reusable() -> None:
+def test_pattern_reusable() -> None:
     sanitizer = StringSanitizer(allowed_charset='abc')
     assert sanitizer('abcd') == 'abc_'
     assert sanitizer('dcba') == '_cba'

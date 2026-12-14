@@ -11,7 +11,6 @@ sanitizers for each kind of string their backend constrains.
 
 import dataclasses
 import enum
-import functools
 import hashlib
 import re
 import string
@@ -40,9 +39,16 @@ class StringSanitizer:
     """
     Rules a backend imposes on a kind of string.
 
-    Rules are applied in the following order: lowercasing, character replacement, stripping of edge characters,
-    adding a leading letter, shortening. Edge characters are stripped once more after shortening, since
-    shortening can expose a forbidden character the first strip could not reach.
+    Rules are applied in the following order:
+
+    1. lowercasing
+    2. character replacement
+    3. stripping of edge characters
+    4. adding a leading letter
+    5. shortening
+
+    Edge characters are stripped once more after shortening, since shortening can expose a forbidden character
+    the first strip could not reach.
     """
 
     #: Characters allowed in the string.
@@ -77,11 +83,18 @@ class StringSanitizer:
     #: How a string longer than :py:attr:`max_length` is shortened.
     shortening: ShorteningMethod = ShorteningMethod.TRUNCATE
 
-    @functools.cached_property
-    def _pattern(self) -> 're.Pattern[str]':
-        return re.compile(f'[^{re.escape(self.allowed_charset)}]{"+" if self.squash else ""}')
+    #: Compiled pattern matching disallowed characters. Built in :py:meth:`__post_init__` so an invalid
+    #: :py:attr:`allowed_charset` fails at construction rather than when provisioning a guest.
+    _sanitize_charset_pattern: re.Pattern[str] = dataclasses.field(init=False, repr=False, compare=False)
 
-    def _replace(self, match: 're.Match[str]') -> str:
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            '_sanitize_charset_pattern',
+            re.compile(f'[^{re.escape(self.allowed_charset)}]{"+" if self.squash else ""}'),
+        )
+
+    def _replace(self, match: re.Match[str]) -> str:
         return (self.chars_mapping or {}).get(match.group(0), self.replacement)
 
     def _shorten(self, value: str, max_length: int) -> str:
@@ -107,7 +120,7 @@ class StringSanitizer:
             value = value.lower()
 
         if self.sanitize_charset:
-            value = self._pattern.sub(self._replace, value)
+            value = self._sanitize_charset_pattern.sub(self._replace, value)
 
         if self.strip_chars:
             value = value.strip(self.strip_chars)

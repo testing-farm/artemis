@@ -37,8 +37,6 @@ from returns.result import Failure as _Error, Result as _Result, Success as _Ok
 from tmt.hardware import UNITS, Operator
 from typing_extensions import TypedDict
 
-from tft.artemis.drivers.sanitizers import StringSanitizer, TagsSanitizer
-
 from .. import (
     Failure,
     JSONType,
@@ -95,6 +93,7 @@ from ._image_flavor_filtering import (
     FilterRuling,
     image_flavor_filter,
 )
+from ._sanitizers import StringSanitizer, TagsSanitizer
 
 #
 # Custom typing types

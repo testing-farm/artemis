@@ -16,7 +16,9 @@ from gluetool.result import Error, Ok, Result
 from returns.pipeline import is_successful
 from returns.result import Failure as _Error, Result as _Result, Success as _Ok
 
-from tft.artemis.drivers import (
+from ... import Failure, rewrap_to_gluetool
+from ...db import GuestRequest, Transaction
+from ...drivers import (
     UNKNOWN_FLAVOR_NAME,
     BackendFlavorT,
     CLISessionPermanentDir,
@@ -34,11 +36,8 @@ from tft.artemis.drivers import (
     ResourceManager,
     Tags,
 )
-from tft.artemis.drivers.sanitizers import StringSanitizer, TagsSanitizer
-
-from ... import Failure, rewrap_to_gluetool
-from ...db import GuestRequest, Transaction
 from ...environment import Flavor
+from .._sanitizers import StringSanitizer, TagsSanitizer
 
 # Limits imposed on tags in IBM cloud.
 # https://cloud.ibm.com/docs/account?topic=account-tag&interface=ui#limits
@@ -145,7 +144,7 @@ class InstanceCreationOutcome(ResourceCreationOutcome[IBMCloudInstanceT]):
     image: PoolImageInfo
 
 
-_tag_name_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS, max_length=TAG_MAX_LENGTH)
+_tag_name_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS)
 _tag_value_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS)
 
 _sanitize_tags = TagsSanitizer(
