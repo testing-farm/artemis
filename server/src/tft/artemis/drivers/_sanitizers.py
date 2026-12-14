@@ -107,6 +107,30 @@ class StringSanitizer:
             next((c for c in self.allowed_charset if c.isalpha()), self.leading_letter_fallback),
         )
 
+        # Make sure that all char replacement options are lowercase if lowercase is specified
+        if self.lowercase:
+            if self.replacement != self.replacement.lower():
+                raise ValueError(f'replacement {self.replacement} must be lowercase')
+            for char_k, char_v in (self.chars_mapping or {}).items():
+                if char_v != char_v.lower():
+                    raise ValueError(f'chars_mapping[{char_k}] value {char_v} must be lowercase')
+
+        # A hash-shortened string that needs a leading letter must leave room for both.
+        # When the head is empty the result is the digest alone (min(HASH_LENGTH, max_length) chars);
+        # prepending the leading letter then adds one more. For max_length <= HASH_LENGTH the digest already
+        # fills the whole budget, so the prefix pushes the result one char over the limit.
+        # Require max_length >= HASH_LENGTH + 1 so digest + leading letter always fit.
+        if (
+            self.must_start_with_letter
+            and self.shortening == ShorteningMethod.HASH
+            and self.max_length is not None
+            and self.max_length < HASH_LENGTH + 1
+        ):
+            raise ValueError(
+                f'max_length {self.max_length} too small for hash shortening with must_start_with_letter; '
+                f'need at least {HASH_LENGTH + 1}'
+            )
+
     def _replace(self, match: re.Match[str]) -> str:
         return (self.chars_mapping or {}).get(match.group(0), self.replacement)
 
@@ -117,7 +141,7 @@ class StringSanitizer:
         # The digest never grows the string past the limit: with no room for a head it is the whole result, so
         # it must itself fit within max_length.
         digest = hashlib.sha1(value.encode()).hexdigest()[: min(HASH_LENGTH, max_length)]  # noqa: S324
-        head = value[: max(max_length - HASH_LENGTH - 1, 0)].rstrip('-')
+        head = value[: max(max_length - HASH_LENGTH - 1, 0)].rstrip(self.strip_chars)
 
         return f'{head}-{digest}' if head else digest
 
@@ -128,7 +152,32 @@ class StringSanitizer:
         :param value: string to sanitize.
         :returns: sanitized string. A string that already satisfies all rules is returned unchanged.
         """
+        value = self._apply_sanitizer_rules(value)
 
+        if self.max_length is None:
+            return value
+
+        return self.shorten(value, self.max_length)
+
+    def shorten(self, value: str, max_length: int) -> str:
+        """
+        Shorten an already-sanitized string to ``max_length``, honoring :py:attr:`shortening` and reapplying
+        strip/edge rules exposed by the cut.
+
+        :param value: already-sanitized string to shorten.
+        :param max_length: maximal length of the result. Negative values are treated as zero.
+        :returns: shortened string.
+        """
+        if max_length < 0:
+            max_length = 0
+
+        if len(value) <= max_length:
+            return value
+
+        # Hash shortening may break rules again - it can start or end with forbidden characters, so reapply.
+        return self._apply_sanitizer_rules(self._shorten(value, max_length))
+
+    def _apply_sanitizer_rules(self, value: str) -> str:
         if self.lowercase:
             value = value.lower()
 
@@ -140,20 +189,6 @@ class StringSanitizer:
 
         if self.must_start_with_letter and not value[:1].isalpha():
             value = f'{self._leading_letter}{value}'
-
-        # If required - apply lowercase transformation again as previous susbstitutions might have messed it up
-        if self.lowercase:
-            value = value.lower()
-
-        if self.max_length is None or len(value) <= self.max_length:
-            return value
-
-        value = self._shorten(value, self.max_length)
-
-        # Shortening can expose a forbidden edge character the earlier strip could not reach, e.g. truncating
-        # 'abc-def' to length 4 yields 'abc-'. Strip again to keep the edges clean.
-        if self.strip_chars:
-            value = value.strip(self.strip_chars)
 
         return value
 
@@ -193,11 +228,11 @@ class TagsSanitizer:
                         len(name),
                         self.max_tag_length - (0 if self.delim_optional else self.delim_len),
                     )
-                    name = name[:key_len]
+                    name = self.key_sanitizer.shorten(name, key_len)
                     value = ''
 
                 elif len(name) + len(value) + self.delim_len > self.max_tag_length:
-                    value = value[: self.max_tag_length - len(name) - self.delim_len]
+                    value = self.value_sanitizer.shorten(value, self.max_tag_length - len(name) - self.delim_len)
 
             yield name, value
 

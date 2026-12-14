@@ -144,12 +144,11 @@ class InstanceCreationOutcome(ResourceCreationOutcome[IBMCloudInstanceT]):
     image: PoolImageInfo
 
 
-_tag_name_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS)
-_tag_value_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS)
+_tag_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS)
 
 _sanitize_tags = TagsSanitizer(
-    key_sanitizer=_tag_name_sanitizer,
-    value_sanitizer=_tag_value_sanitizer,
+    key_sanitizer=_tag_sanitizer,
+    value_sanitizer=_tag_sanitizer,
     max_tag_length=TAG_MAX_LENGTH,
     delim_len=1,
     delim_optional=True,
@@ -164,7 +163,7 @@ def _sanitize_tag_name(name: str) -> str:
     Artemis configuration is not necessarily the tag name the cloud ends up storing.
     """
 
-    return _tag_name_sanitizer(name).lower()
+    return _tag_sanitizer(name).lower()
 
 
 def _sanitize_flavor_tag_value(flavor_tag: str, flavor_name: str) -> str:

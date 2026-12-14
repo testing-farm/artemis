@@ -47,9 +47,9 @@ def test_chars_mapping_overrides_replacement() -> None:
 
 def test_lowercase_mapping_uppercase() -> None:
     # Make sure that if lowercase is requested together with some unwanted chars
-    # substitution then resulting string remains lowercase even after applying
-    # the specified uppercase mapping
-    assert StringSanitizer(allowed_charset='bcdABCD', lowercase=True, chars_mapping={'a': 'A'})('aBC') == 'abc'
+    # substitution in mismatching configuration a clear warning is here
+    with pytest.raises(ValueError, match=r'value A must be lowercase'):
+        StringSanitizer(allowed_charset='bcdABCD', lowercase=True, chars_mapping={'a': 'A'})('aBC')
 
 
 def test_custom_replacement() -> None:
