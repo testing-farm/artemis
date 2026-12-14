@@ -141,6 +141,10 @@ class StringSanitizer:
         if self.must_start_with_letter and not value[:1].isalpha():
             value = f'{self._leading_letter}{value}'
 
+        # If required - apply lowercase transformation again as previous susbstitutions might have messed it up
+        if self.lowercase:
+            value = value.lower()
+
         if self.max_length is None or len(value) <= self.max_length:
             return value
 

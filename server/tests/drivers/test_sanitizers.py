@@ -45,6 +45,13 @@ def test_chars_mapping_overrides_replacement() -> None:
     assert sanitizer('abcd') == 'abX_'
 
 
+def test_lowercase_mapping_uppercase() -> None:
+    # Make sure that if lowercase is requested together with some unwanted chars
+    # substitution then resulting string remains lowercase even after applying
+    # the specified uppercase mapping
+    assert StringSanitizer(allowed_charset='bcdABCD', lowercase=True, chars_mapping={'a': 'A'})('aBC') == 'abc'
+
+
 def test_custom_replacement() -> None:
     assert StringSanitizer(allowed_charset='ab', replacement='-')('abz') == 'ab-'
 
