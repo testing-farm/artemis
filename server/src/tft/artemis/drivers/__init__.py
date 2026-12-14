@@ -427,7 +427,6 @@ KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE: Knob[SizeType] = Knob(
     A number without units is a number of bytes. Larger logs are truncated: only their tail is stored (or their head,
     when the remote server does not support range requests), together with a note pointing to the full log.
     """,
-    # TODO: enable DB backing, but that will require more handling in drivers if fetching this value fails.
     has_db=False,
     per_entity=True,
     envvar='ARTEMIS_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE',
