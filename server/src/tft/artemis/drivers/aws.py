@@ -252,13 +252,11 @@ TAG_KEY_ALLOWED_CHARACTERS = string.ascii_letters + string.digits + '+-=._:/@ '
 TAG_VALUE_ALLOWED_CHARACTERS = string.printable.replace('"', '').replace("'", '').replace('\\', '')
 TAG_KEY_MAX_LENGTH = 128
 TAG_VALUE_MAX_LENGTH = 256
-TAG_FORBIDDEN_CHARS_MAPPING = (
-    {
-        '"': '<quote>',
-        "'": '<singlequote>',
-        '\\': '<backslash>',
-    },
-)
+TAG_FORBIDDEN_CHARS_MAPPING = {
+    '"': '<quote>',
+    "'": '<singlequote>',
+    '\\': '<backslash>',
+}
 
 
 AWS_INSTANCE_SPECIFICATION = Template("""
