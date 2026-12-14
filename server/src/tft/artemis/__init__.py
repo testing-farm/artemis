@@ -36,6 +36,7 @@ from typing import (
 import dramatiq
 import dramatiq.brokers.rabbitmq
 import dramatiq.brokers.stub
+import dramatiq.compat
 import dramatiq.message
 import dramatiq.middleware.age_limit
 import dramatiq.middleware.callbacks
@@ -80,6 +81,21 @@ from tmt.hardware import UNITS
 from typing_extensions import ParamSpec
 
 __VERSION__ = importlib.metadata.version('tft-artemis')
+
+# Hotpatch possible logging deadlock in Dramatiq: emitting long messages may intermix messages from multiple worker
+# processes in the pipeline, which in effect may deadlock the worker process parent that drains the pipe.
+# TODO: decide whether this is a genuine problem, and apply a less workaround-ish fix (and reduce the amount of
+# large messages...).
+_PIPE_LOCK = threading.RLock()
+_orig_write = dramatiq.compat.StreamablePipe.write
+
+
+def _locked_write(self: dramatiq.compat.StreamablePipe, s: str) -> None:
+    with _PIPE_LOCK:
+        _orig_write(self, s)  # type: ignore[no-untyped-call]
+
+
+dramatiq.compat.StreamablePipe.write = _locked_write  # type: ignore[method-assign]
 
 
 # Install additional Jinja2 filters. This must be done before we call `render_template` for the first
