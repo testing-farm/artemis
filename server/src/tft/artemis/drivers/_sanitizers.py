@@ -47,8 +47,9 @@ class StringSanitizer:
     4. adding a leading letter
     5. shortening
 
-    Edge characters are stripped once more after shortening, since shortening can expose a forbidden character
-    the first strip could not reach.
+    After shortening, rules 1-4 are applied once more: shortening can expose a forbidden edge character the
+    first strip could not reach, or drop the leading letter. The leading letter re-added at this point would
+    overflow :py:attr:`max_length`, so shortening reserves room for it when needed.
     """
 
     #: Characters allowed in the string.
@@ -107,13 +108,17 @@ class StringSanitizer:
             next((c for c in self.allowed_charset if c.isalpha()), self.leading_letter_fallback),
         )
 
-        # Make sure that all char replacement options are lowercase if lowercase is specified
+        # Make sure that all char replacement options are lowercase if lowercase is specified. These are
+        # substituted in after the lowercasing step, so an uppercase one would survive in the result.
         if self.lowercase:
             if self.replacement != self.replacement.lower():
                 raise ValueError(f'replacement {self.replacement} must be lowercase')
             for char_k, char_v in (self.chars_mapping or {}).items():
                 if char_v != char_v.lower():
                     raise ValueError(f'chars_mapping[{char_k}] value {char_v} must be lowercase')
+            # The leading letter is prepended after lowercasing too, so it must also be lowercase.
+            if self.must_start_with_letter and self._leading_letter != self._leading_letter.lower():
+                raise ValueError(f'leading letter {self._leading_letter} must be lowercase')
 
         # A hash-shortened string that needs a leading letter must leave room for both.
         # When the head is empty the result is the digest alone (min(HASH_LENGTH, max_length) chars);
@@ -175,7 +180,15 @@ class StringSanitizer:
             return value
 
         # Hash shortening may break rules again - it can start or end with forbidden characters, so reapply.
-        return self._apply_sanitizer_rules(self._shorten(value, max_length))
+        shortened = self._apply_sanitizer_rules(self._shorten(value, max_length))
+
+        # Reapplying rules can prepend a leading letter, pushing the result one char past max_length. Re-shorten
+        # with room reserved for that letter. Second pass settles: _shorten stays within max_length - 1, the
+        # leading letter adds at most one, so the result fits.
+        if len(shortened) > max_length:
+            shortened = self._apply_sanitizer_rules(self._shorten(value, max(max_length - 1, 0)))
+
+        return shortened
 
     def _apply_sanitizer_rules(self, value: str) -> str:
         if self.lowercase:

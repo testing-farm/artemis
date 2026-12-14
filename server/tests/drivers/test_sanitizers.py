@@ -229,3 +229,100 @@ def test_tags_combined_limit_long_key_delim_optional() -> None:
     )
     # Optional delimiter is not counted when trimming a lone over-long key -> key trimmed to 5.
     assert list(sanitizer({'longkey': 'value'})) == [('longk', '')]
+
+
+def test_tags_combined_limit_runs_key_sanitizer_shortening() -> None:
+    # Trimming a lone over-long key must go through the key sanitizer, not a raw slice: a HASH key sanitizer
+    # gets hashed to the tag budget rather than cut.
+    sanitizer = TagsSanitizer(
+        key_sanitizer=StringSanitizer(
+            allowed_charset=string.ascii_lowercase,
+            shortening=ShorteningMethod.HASH,
+            max_length=20,
+        ),
+        value_sanitizer=StringSanitizer(),
+        max_tag_length=5,
+        delim_optional=True,
+    )
+    ((key, value),) = sanitizer({'abcdefghijklmnop': 'v'})
+    # Hashed, not the raw 'abcde' prefix a plain slice would yield.
+    assert key != 'abcde'
+    assert len(key) <= 5
+    assert value == ''
+
+
+def test_tags_combined_limit_runs_key_sanitizer_strip() -> None:
+    # Trimming must also honor the key sanitizer's strip_chars, which a raw slice would skip.
+    sanitizer = TagsSanitizer(
+        key_sanitizer=StringSanitizer(allowed_charset=string.ascii_lowercase + '-', strip_chars='-'),
+        value_sanitizer=StringSanitizer(),
+        max_tag_length=5,
+        delim_optional=True,
+    )
+    # 'abcd-efgh' trimmed to 5 is 'abcd-'; the strip must remove the exposed trailing '-'.
+    assert list(sanitizer({'abcd-efgh': 'v'})) == [('abcd', '')]
+
+
+@pytest.mark.parametrize('raw', ['8888888888888888', '7777777777777777', '1234567890abcdef'])
+def test_tags_hash_key_trim_reserves_leading_letter(raw: str) -> None:
+    # A HASH key sanitizer with must_start_with_letter passes construction (max_length >= HASH_LENGTH + 1),
+    # but TagsSanitizer trims to a smaller per-tag budget. The leading letter re-added after hashing must not
+    # push the key past max_tag_length.
+    sanitizer = TagsSanitizer(
+        key_sanitizer=StringSanitizer(
+            allowed_charset=string.ascii_lowercase + string.digits,
+            must_start_with_letter=True,
+            shortening=ShorteningMethod.HASH,
+            max_length=20,
+        ),
+        value_sanitizer=StringSanitizer(),
+        max_tag_length=5,
+        delim_optional=True,
+    )
+    ((key, _),) = sanitizer({raw: 'v'})
+    assert len(key) <= 5
+    assert key[:1].isalpha()
+
+
+def test_shorten_reserves_room_for_leading_letter() -> None:
+    # shorten() is called directly with a budget below the sanitizer's own max_length. When the hashed digest
+    # starts with a non-letter, the leading letter prepended on reapply must not overflow the budget.
+    sanitizer = StringSanitizer(
+        allowed_charset=string.ascii_lowercase + string.digits,
+        must_start_with_letter=True,
+        shortening=ShorteningMethod.HASH,
+        max_length=20,
+    )
+    result = sanitizer.shorten('8888888888888888', 5)
+    assert len(result) <= 5
+    assert result[:1].isalpha()
+
+
+def test_shorten_negative_budget_is_zero() -> None:
+    assert StringSanitizer().shorten('abc', -1) == ''
+
+
+def test_post_init_rejects_tiny_hash_limit_with_leading_letter() -> None:
+    with pytest.raises(ValueError, match=r'too small for hash shortening'):
+        StringSanitizer(must_start_with_letter=True, shortening=ShorteningMethod.HASH, max_length=4)
+
+
+def test_post_init_rejects_uppercase_leading_letter_from_charset() -> None:
+    # allowed_charset's first letter is the leading letter; uppercase one survives lowercasing.
+    with pytest.raises(ValueError, match=r'leading letter A must be lowercase'):
+        StringSanitizer(lowercase=True, must_start_with_letter=True, allowed_charset=string.ascii_uppercase)
+
+
+def test_post_init_rejects_uppercase_leading_letter_fallback() -> None:
+    with pytest.raises(ValueError, match=r'leading letter X must be lowercase'):
+        StringSanitizer(
+            lowercase=True,
+            must_start_with_letter=True,
+            allowed_charset=string.digits,
+            leading_letter_fallback='X',
+        )
+
+
+def test_post_init_allows_uppercase_leading_letter_without_must_start() -> None:
+    # Leading letter is unused without must_start_with_letter, so its case is irrelevant.
+    StringSanitizer(lowercase=True, allowed_charset=string.ascii_uppercase)
