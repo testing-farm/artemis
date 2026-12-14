@@ -129,6 +129,31 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
             {'Content-Range': 'bytes 1-10/11'},
             note('last', '11 bytes') + '\ufffd123456789',
         ),
+        # Broken server sends a larger range than requested: the content is the head of the body, not the tail.
+        (
+            206,
+            b'0123456789' * 1024,
+            {'Content-Range': 'bytes 0-10239/10240'},
+            note('first', '10240 bytes') + '0123456789',
+        ),
+        (
+            206,
+            b'0123456789' * 1024,
+            {'Content-Range': 'bytes 100-10339/10340'},
+            (
+                '[Artemis: log truncated, showing 10 bytes starting at byte 100 of 10340 bytes. '
+                f'Full log: {URL}]\n0123456789'
+            ),
+        ),
+        (
+            206,
+            b'0123456789' * 1024,
+            {},
+            (
+                '[Artemis: log truncated, showing 10 bytes from an unknown position of more than 10 bytes. '
+                f'Full log: {URL}]\n0123456789'
+            ),
+        ),
         # Server ignores the range and sends the whole log.
         (200, b'0123456789' * 1024, {'Content-Length': '10240'}, note('first', '10240 bytes') + '0123456789'),
         # Lying about the size must not make Artemis read the whole body.
@@ -143,6 +168,9 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
         'tail',
         'tail-without-content-range',
         'tail-multibyte',
+        'oversized-partial-content-from-start',
+        'oversized-partial-content-from-offset',
+        'oversized-partial-content-without-content-range',
         'head-honest-content-length',
         'head-lying-content-length',
         'head-without-content-length',

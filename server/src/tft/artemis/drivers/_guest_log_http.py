@@ -5,7 +5,6 @@
 Fetching guest logs over HTTP with a bounded memory footprint.
 """
 
-import dataclasses
 import re
 from collections.abc import Callable
 from typing import Optional
@@ -27,6 +26,9 @@ CONTENT_RANGE_PATTERN = re.compile(r'^bytes\s+(\d+)-(\d+)/(\d+|\*)$')
 def _read_at_most(response: requests.Response, limit: int) -> tuple[bytes, bool]:
     """
     Read the response body, but never keep more than ``limit`` bytes in memory.
+
+    The function consumes the body, and it must be called just once per response: the extra byte read to detect
+    a longer body is dropped, and any following read would miss it.
 
     :param response: a streamed response to read from.
     :param limit: the maximum number of bytes to return.
@@ -68,75 +70,15 @@ def _parse_content_range(response: requests.Response) -> tuple[Optional[int], Op
     return int(first_byte), None if complete_length == '*' else int(complete_length)
 
 
-@dataclasses.dataclass(frozen=True)
-class _Truncation:
-    """
-    Describes how a log was truncated.
-    """
-
-    #: Which part of the log was kept, ``first`` or ``last``.
-    part: str
-
-    #: Number of bytes kept.
-    stored_size: int
-
-    #: Size of the complete log, if the server reported it.
-    complete_size: Optional[int]
-
-
-def _read_tail(response: requests.Response, max_size: int) -> tuple[bytes, Optional[_Truncation]]:
-    """
-    Read a ``206 Partial Content`` response: the server honored the range and sent the tail of the log.
-    """
-
-    content, _ = _read_at_most(response, max_size)
-    first_byte, complete_size = _parse_content_range(response)
-
-    if first_byte == 0:
-        return content, None
-
-    # Without a usable `Content-Range`, a body shorter than the range is assumed to be the whole log.
-    if first_byte is None and len(content) < max_size:
-        return content, None
-
-    return content, _Truncation('last', len(content), complete_size)
-
-
-def _read_head(response: requests.Response, max_size: int) -> tuple[bytes, Optional[_Truncation]]:
-    """
-    Read a ``200 OK`` response: the server ignored the range and sent the whole log, keep its head.
-    """
-
-    content, truncated = _read_at_most(response, max_size)
-
-    if not truncated:
-        return content, None
-
-    return content, _Truncation('first', len(content), _parse_int_header(response, 'Content-Length'))
-
-
 def _decode(response: requests.Response, content: bytes) -> str:
     # Mirror what `requests.Response.text` would do, except for the guessing of the encoding: guessing
     # needs the whole body, and the body may be cut in the middle of a multibyte character.
     return content.decode(response.encoding or 'utf-8', errors='replace')
 
 
-def _truncation_note(url: str, truncation: _Truncation) -> str:
-    if truncation.complete_size is None:
-        complete = f'more than {truncation.stored_size} bytes'
-
-    else:
-        complete = f'{truncation.complete_size} bytes'
-
-    return (
-        f'[Artemis: log truncated, showing the {truncation.part} {truncation.stored_size} bytes of {complete}. '
-        f'Full log: {url}]\n'
-    )
-
-
 def _download(
     url: str, max_size: int, failure_from_response: Callable[[requests.Response], Failure]
-) -> Result[tuple[str, Optional[_Truncation]], Failure]:
+) -> Result[tuple[str, Optional[str]], Failure]:
     """
     Download at most ``max_size`` bytes of a log.
 
@@ -144,7 +86,7 @@ def _download(
     the server ignores the range, the body is read in chunks, and the reading stops once the limit is reached. A
     missing or incorrect ``Content-Length`` cannot make Artemis read more than the limit.
 
-    :returns: a tuple of two items, the downloaded text, and a description of the truncation, or ``None`` if the log
+    :returns: a tuple of two items, the downloaded text, and a note describing the truncation, or ``None`` if the log
         was not truncated. Or a :py:class:`Failure` describing an error.
     """
 
@@ -165,13 +107,38 @@ def _download(
             if not response.ok:
                 return Error(failure_from_response(response))
 
+            content, overflow = _read_at_most(response, max_size)
+            text = _decode(response, content)
+
             if response.status_code == requests.codes.partial_content:
-                content, truncation = _read_tail(response, max_size)
+                first_byte, complete_size = _parse_content_range(response)
 
             else:
-                content, truncation = _read_head(response, max_size)
+                # The server ignored the range and sent the whole log.
+                first_byte, complete_size = 0, _parse_int_header(response, 'Content-Length')
 
-            return Ok((_decode(response, content), truncation))
+            if overflow:
+                # The server sent more than the range asked for, `content` is the head of the body. That is the
+                # head of the log, unless a broken server sent a larger range starting elsewhere.
+                if first_byte == 0:
+                    kept = f'the first {len(content)} bytes'
+
+                elif first_byte is None:
+                    kept = f'{len(content)} bytes from an unknown position'
+
+                else:
+                    kept = f'{len(content)} bytes starting at byte {first_byte}'
+
+            # Without a usable `Content-Range`, a body shorter than the range is assumed to be the whole log.
+            elif first_byte == 0 or (first_byte is None and len(content) < max_size):
+                return Ok((text, None))
+
+            else:
+                kept = f'the last {len(content)} bytes'
+
+            complete = f'more than {len(content)} bytes' if complete_size is None else f'{complete_size} bytes'
+
+            return Ok((text, f'[Artemis: log truncated, showing {kept} of {complete}. Full log: {url}]\n'))
 
     except requests.exceptions.RequestException as exc:
         return Error(Failure.from_exc('failed to fetch guest log', exc, url=url))
@@ -210,11 +177,9 @@ def fetch_guest_log_blob(
     if r_download.is_error:
         return Error(r_download.unwrap_error())
 
-    text, truncation = r_download.unwrap()
+    text, note = r_download.unwrap()
 
-    if truncation is not None:
-        note = _truncation_note(url, truncation)
-
+    if note is not None:
         logger.warning(f'guest log {guest_log.logname}/{guest_log.contenttype.value} too large: {note.strip()}')
 
         text = note + text
