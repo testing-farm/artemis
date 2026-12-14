@@ -77,6 +77,10 @@ class StringSanitizer:
     #: If set, a string not starting with a letter is prefixed with one.
     must_start_with_letter: bool = False
 
+    #: Letter prepended for :py:attr:`must_start_with_letter` when :py:attr:`allowed_charset` contains no
+    #: letter. Must itself be an allowed, correctly-cased letter.
+    leading_letter_fallback: str = 'a'
+
     #: Maximal length of the string.
     max_length: Optional[int] = None
 
@@ -87,11 +91,20 @@ class StringSanitizer:
     #: :py:attr:`allowed_charset` fails at construction rather than when provisioning a guest.
     _sanitize_charset_pattern: re.Pattern[str] = dataclasses.field(init=False, repr=False, compare=False)
 
+    #: Letter prepended when :py:attr:`must_start_with_letter` is set - the first letter in
+    #: :py:attr:`allowed_charset`, falling back to :py:attr:`leading_letter_fallback`.
+    _leading_letter: str = dataclasses.field(init=False, repr=False, compare=False)
+
     def __post_init__(self) -> None:
         object.__setattr__(
             self,
             '_sanitize_charset_pattern',
             re.compile(f'[^{re.escape(self.allowed_charset)}]{"+" if self.squash else ""}'),
+        )
+        object.__setattr__(
+            self,
+            '_leading_letter',
+            next((c for c in self.allowed_charset if c.isalpha()), self.leading_letter_fallback),
         )
 
     def _replace(self, match: re.Match[str]) -> str:
@@ -126,7 +139,7 @@ class StringSanitizer:
             value = value.strip(self.strip_chars)
 
         if self.must_start_with_letter and not value[:1].isalpha():
-            value = f'a{value}'
+            value = f'{self._leading_letter}{value}'
 
         if self.max_length is None or len(value) <= self.max_length:
             return value
