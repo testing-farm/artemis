@@ -22,6 +22,13 @@ from . import KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE, GuestLogUpdateProgress
 #: Matches the ``Content-Range`` header of a partial response, e.g. ``bytes 100-199/1000``.
 CONTENT_RANGE_PATTERN = re.compile(r'^bytes\s+(\d+)-(\d+)/(\d+|\*)$')
 
+#: When a server ignores the range, Artemis reads the body looking for its tail, but stops after this many times
+#: the size limit. That bounds the time and bandwidth spent on a single log.
+TAIL_SEARCH_FACTOR = 8
+
+#: Size of chunks read while looking for the tail of a body.
+TAIL_SEARCH_CHUNK_SIZE = 1024 * 1024
+
 
 def _read_at_most(response: requests.Response, limit: int) -> tuple[bytes, bool]:
     """
@@ -41,6 +48,40 @@ def _read_at_most(response: requests.Response, limit: int) -> tuple[bytes, bool]
     content = response.raw.read(limit + 1, decode_content=True)
 
     return content[:limit], len(content) > limit
+
+
+def _read_tail(response: requests.Response, limit: int, read_limit: int) -> tuple[bytes, int, bool]:
+    """
+    Read the response body, but keep only its last ``limit`` bytes in memory, and stop after ``read_limit`` bytes.
+
+    The function consumes the body, and it must be called just once per response, for the same reason as
+    :py:func:`_read_at_most`.
+
+    :param response: a streamed response to read from.
+    :param limit: the maximum number of bytes to return.
+    :param read_limit: the maximum number of bytes to read from the body.
+    :returns: a tuple of three items, the last ``limit`` bytes read, the position of their first byte in the body,
+        and a boolean which is set when the body was longer than ``read_limit`` bytes.
+    """
+
+    tail = bytearray()
+    position = 0
+
+    while position < read_limit:
+        chunk = response.raw.read(min(TAIL_SEARCH_CHUNK_SIZE, read_limit - position), decode_content=True)
+
+        if not chunk:
+            return bytes(tail), position - len(tail), False
+
+        position += len(chunk)
+
+        tail += chunk
+        del tail[:-limit]
+
+    # One extra byte tells whether the body is longer than the read limit.
+    overflow = len(response.raw.read(1, decode_content=True)) > 0
+
+    return bytes(tail), position - len(tail), overflow
 
 
 def _parse_int_header(response: requests.Response, header: str) -> Optional[int]:
@@ -83,8 +124,10 @@ def _download(
     Download at most ``max_size`` bytes of a log.
 
     The log is requested with a suffix range, therefore servers supporting range requests return just its tail. When
-    the server ignores the range, the body is read in chunks, and the reading stops once the limit is reached. A
-    missing or incorrect ``Content-Length`` cannot make Artemis read more than the limit.
+    the server ignores the range, the body is read in chunks and only the last ``max_size`` bytes are kept. Reading
+    stops after :py:data:`TAIL_SEARCH_FACTOR` times ``max_size`` bytes, and when ``Content-Length`` says the log is
+    larger than that, Artemis keeps the head of the log instead. A missing or incorrect ``Content-Length`` cannot make
+    Artemis read more than that.
 
     :returns: a tuple of two items, the downloaded text, and a note describing the truncation, or ``None`` if the log
         was not truncated. Or a :py:class:`Failure` describing an error.
@@ -107,19 +150,33 @@ def _download(
             if not response.ok:
                 return Error(failure_from_response(response))
 
-            content, overflow = _read_at_most(response, max_size)
-            text = _decode(response, content)
-
             if response.status_code == requests.codes.partial_content:
+                content, overflow = _read_at_most(response, max_size)
                 first_byte, complete_size = _parse_content_range(response)
 
             else:
-                # The server ignored the range and sent the whole log.
-                first_byte, complete_size = 0, _parse_int_header(response, 'Content-Length')
+                # The server ignored the range and sends the whole log.
+                read_limit = TAIL_SEARCH_FACTOR * max_size
+                complete_size = _parse_int_header(response, 'Content-Length')
+
+                if complete_size is not None and complete_size > read_limit:
+                    # Too large to download just for its tail, keep the head.
+                    content, overflow = _read_at_most(response, max_size)
+                    first_byte = 0
+
+                else:
+                    content, first_byte, overflow = _read_tail(response, max_size, read_limit)
+
+                    # Either the whole body was read and its size is known, or the body was longer than
+                    # `Content-Length` claimed.
+                    complete_size = None if overflow else first_byte + len(content)
+
+            text = _decode(response, content)
 
             if overflow:
-                # The server sent more than the range asked for, `content` is the head of the body. That is the
-                # head of the log, unless a broken server sent a larger range starting elsewhere.
+                # The server sent more than Artemis is willing to read. With a range, `content` is the head of the
+                # body, and that is the head of the log, unless a broken server sent a larger range starting
+                # elsewhere. Without a range, `content` ends where the reading stopped.
                 if first_byte == 0:
                     kept = f'the first {len(content)} bytes'
 
@@ -136,7 +193,11 @@ def _download(
             else:
                 kept = f'the last {len(content)} bytes'
 
-            complete = f'more than {len(content)} bytes' if complete_size is None else f'{complete_size} bytes'
+            if complete_size is not None:
+                complete = f'{complete_size} bytes'
+
+            else:
+                complete = f'more than {len(content) if first_byte is None else first_byte + len(content)} bytes'
 
             return Ok((text, f'[Artemis: log truncated, showing {kept} of {complete}. Full log: {url}]\n'))
 

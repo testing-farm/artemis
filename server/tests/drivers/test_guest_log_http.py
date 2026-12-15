@@ -25,6 +25,8 @@ URL = 'https://beaker.example.com/recipes/1200665440/logs/anaconda.log'
 
 MAX_SIZE = 10
 
+TAIL_SEARCH_LIMIT = tft.artemis.drivers._guest_log_http.TAIL_SEARCH_FACTOR * MAX_SIZE
+
 
 class CountingBytesIO(io.BytesIO):
     """
@@ -110,24 +112,26 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
 
 
 @pytest.mark.parametrize(
-    ('status_code', 'body', 'headers', 'expected'),
+    ('status_code', 'body', 'headers', 'expected', 'bytes_read'),
     [
-        (200, b'0123456789', {'Content-Length': '10'}, '0123456789'),
+        (200, b'0123456789', {'Content-Length': '10'}, '0123456789', 10),
         # Range larger than the log: the server returns the whole log as a partial response.
-        (206, b'01234', {'Content-Range': 'bytes 0-4/5'}, '01234'),
+        (206, b'01234', {'Content-Range': 'bytes 0-4/5'}, '01234', 5),
         (
             206,
             b'9012345678',
             {'Content-Range': 'bytes 603979766-603979775/603979776'},
             note('last', '603979776 bytes') + '9012345678',
+            10,
         ),
-        (206, b'9012345678', {}, note('last', 'more than 10 bytes') + '9012345678'),
+        (206, b'9012345678', {}, note('last', 'more than 10 bytes') + '9012345678', 10),
         # The tail starts in the middle of a multibyte character.
         (
             206,
             'ž123456789'.encode()[1:],
             {'Content-Range': 'bytes 1-10/11'},
             note('last', '11 bytes') + '\ufffd123456789',
+            10,
         ),
         # Broken server sends a larger range than requested: the content is the head of the body, not the tail.
         (
@@ -135,6 +139,7 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
             b'0123456789' * 1024,
             {'Content-Range': 'bytes 0-10239/10240'},
             note('first', '10240 bytes') + '0123456789',
+            MAX_SIZE + 1,
         ),
         (
             206,
@@ -144,6 +149,7 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
                 '[Artemis: log truncated, showing 10 bytes starting at byte 100 of 10340 bytes. '
                 f'Full log: {URL}]\n0123456789'
             ),
+            MAX_SIZE + 1,
         ),
         (
             206,
@@ -153,14 +159,36 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
                 '[Artemis: log truncated, showing 10 bytes from an unknown position of more than 10 bytes. '
                 f'Full log: {URL}]\n0123456789'
             ),
+            MAX_SIZE + 1,
         ),
-        # Server ignores the range and sends the whole log.
-        (200, b'0123456789' * 1024, {'Content-Length': '10240'}, note('first', '10240 bytes') + '0123456789'),
-        # Lying about the size must not make Artemis read the whole body.
-        (200, b'0123456789' * 1024, {'Content-Length': '5'}, note('first', '5 bytes') + '0123456789'),
-        (200, b'0123456789' * 1024, {}, note('first', 'more than 10 bytes') + '0123456789'),
+        # Server ignores the range and sends the whole log, small enough to look for its tail.
+        (200, b'0123456789' * 5, {'Content-Length': '50'}, note('last', '50 bytes') + '0123456789', 50),
+        (200, b'0123456789' * 5, {}, note('last', '50 bytes') + '0123456789', 50),
+        # The whole log is too large to look for its tail, keep the head.
+        (200, b'0123456789' * 1024, {'Content-Length': '10240'}, note('first', '10240 bytes') + '0123456789', 11),
+        # Lying about the size, or not telling it, must not make Artemis read the whole body.
+        (
+            200,
+            b'0123456789' * 1024,
+            {'Content-Length': '5'},
+            (
+                f'[Artemis: log truncated, showing 10 bytes starting at byte {TAIL_SEARCH_LIMIT - MAX_SIZE} of more '
+                f'than {TAIL_SEARCH_LIMIT} bytes. Full log: {URL}]\n0123456789'
+            ),
+            TAIL_SEARCH_LIMIT + 1,
+        ),
+        (
+            200,
+            b'0123456789' * 1024,
+            {},
+            (
+                f'[Artemis: log truncated, showing 10 bytes starting at byte {TAIL_SEARCH_LIMIT - MAX_SIZE} of more '
+                f'than {TAIL_SEARCH_LIMIT} bytes. Full log: {URL}]\n0123456789'
+            ),
+            TAIL_SEARCH_LIMIT + 1,
+        ),
         # Range of an empty log cannot be satisfied.
-        (416, b'', {'Content-Range': 'bytes */0'}, ''),
+        (416, b'', {'Content-Range': 'bytes */0'}, '', 0),
     ],
     ids=[
         'small-log',
@@ -171,9 +199,11 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
         'oversized-partial-content-from-start',
         'oversized-partial-content-from-offset',
         'oversized-partial-content-without-content-range',
-        'head-honest-content-length',
-        'head-lying-content-length',
-        'head-without-content-length',
+        'range-ignored-tail',
+        'range-ignored-tail-without-content-length',
+        'range-ignored-head',
+        'range-ignored-lying-content-length',
+        'range-ignored-without-content-length',
         'empty-log',
     ],
 )
@@ -186,6 +216,7 @@ def test_content(
     body: bytes,
     headers: dict[str, str],
     expected: str,
+    bytes_read: int,
 ) -> None:
     response = make_response(status_code, body, headers)
 
@@ -197,7 +228,28 @@ def test_content(
     assert r_progress.unwrap().blobs[0].content == expected
 
     # Never read more than one byte past the limit.
-    assert response.raw.bytes_read == min(len(body), MAX_SIZE + 1)
+    assert response.raw.bytes_read == bytes_read
+
+
+def test_tail_across_chunks(
+    logger: ContextAdapter,
+    mockpatch: MockPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+    guest_log: MagicMock,
+    max_size: MagicMock,
+) -> None:
+    monkeypatch.setattr(tft.artemis.drivers._guest_log_http, 'TAIL_SEARCH_CHUNK_SIZE', 3)
+
+    body = bytes(range(ord('a'), ord('a') + 26))
+    response = make_response(200, body)
+
+    mockpatch(requests, 'get', return_value=response)
+
+    r_progress = fetch(logger, guest_log)
+
+    assert r_progress.is_ok
+    assert r_progress.unwrap().blobs[0].content == note('last', '26 bytes') + 'qrstuvwxyz'
+    assert response.raw.bytes_read == len(body)
 
 
 @pytest.mark.parametrize(
