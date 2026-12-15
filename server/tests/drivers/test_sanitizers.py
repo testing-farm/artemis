@@ -36,11 +36,12 @@ def test_sanitize_charset_false_keeps_value() -> None:
     ],
 )
 def test_replacement_of_disallowed_chars(value: str, expected: str) -> None:
-    assert StringSanitizer(allowed_charset='abc')(value) == expected
+    # '_' is in the charset so it is a valid replacement; 'd'/'x' are not and get replaced.
+    assert StringSanitizer(allowed_charset='abc_')(value) == expected
 
 
 def test_chars_mapping_overrides_replacement() -> None:
-    sanitizer = StringSanitizer(allowed_charset='ab', chars_mapping={'c': 'X'})
+    sanitizer = StringSanitizer(allowed_charset='abX_', chars_mapping={'c': 'X'})
     # 'c' uses the mapping, 'd' falls back to the default replacement.
     assert sanitizer('abcd') == 'abX_'
 
@@ -53,16 +54,16 @@ def test_lowercase_mapping_uppercase() -> None:
 
 
 def test_custom_replacement() -> None:
-    assert StringSanitizer(allowed_charset='ab', replacement='-')('abz') == 'ab-'
+    assert StringSanitizer(allowed_charset='ab-', replacement='-')('abz') == 'ab-'
 
 
 def test_squash_collapses_runs() -> None:
     # A run longer than one char collapses to a single replacement.
-    assert StringSanitizer(allowed_charset='ab', squash=True)('a###b') == 'a_b'
+    assert StringSanitizer(allowed_charset='ab_', squash=True)('a###b') == 'a_b'
 
 
 def test_squash_single_char_uses_mapping() -> None:
-    sanitizer = StringSanitizer(allowed_charset='ab', squash=True, chars_mapping={'#': 'H'})
+    sanitizer = StringSanitizer(allowed_charset='abH_', squash=True, chars_mapping={'#': 'H'})
     # A run of exactly one char still consults the mapping ...
     assert sanitizer('a#b') == 'aHb'
     # ... but a longer run of the same char does not.
@@ -158,7 +159,7 @@ def test_default_charset_is_printable() -> None:
 
 
 def test_pattern_reusable() -> None:
-    sanitizer = StringSanitizer(allowed_charset='abc')
+    sanitizer = StringSanitizer(allowed_charset='abc_')
     assert sanitizer('abcd') == 'abc_'
     assert sanitizer('dcba') == '_cba'
 
@@ -171,8 +172,8 @@ def test_pattern_reusable() -> None:
 
 def test_tags_applies_key_and_value_sanitizers() -> None:
     sanitizer = TagsSanitizer(
-        key_sanitizer=StringSanitizer(allowed_charset='abc'),
-        value_sanitizer=StringSanitizer(allowed_charset='xyz'),
+        key_sanitizer=StringSanitizer(allowed_charset='abc_'),
+        value_sanitizer=StringSanitizer(allowed_charset='xyz_'),
     )
     assert list(sanitizer({'abd': 'xyw'})) == [('ab_', 'xy_')]
 
@@ -237,7 +238,7 @@ def test_tags_combined_limit_runs_key_sanitizer_shortening() -> None:
     sanitizer = TagsSanitizer(
         key_sanitizer=StringSanitizer(
             # HASH requires the hex digits and '-' in the charset so the digest survives the rule re-run.
-            allowed_charset=string.ascii_lowercase + string.digits + '-',
+            allowed_charset=string.ascii_lowercase + string.digits + '-_',
             shortening=ShorteningMethod.HASH,
             max_length=20,
         ),
@@ -255,7 +256,7 @@ def test_tags_combined_limit_runs_key_sanitizer_shortening() -> None:
 def test_tags_combined_limit_runs_key_sanitizer_strip() -> None:
     # Trimming must also honor the key sanitizer's strip_chars, which a raw slice would skip.
     sanitizer = TagsSanitizer(
-        key_sanitizer=StringSanitizer(allowed_charset=string.ascii_lowercase + '-', strip_chars='-'),
+        key_sanitizer=StringSanitizer(allowed_charset=string.ascii_lowercase + '-_', strip_chars='-'),
         value_sanitizer=StringSanitizer(),
         max_tag_length=5,
         delim_optional=True,
@@ -271,7 +272,7 @@ def test_tags_hash_key_trim_reserves_leading_letter(raw: str) -> None:
     # push the key past max_tag_length.
     sanitizer = TagsSanitizer(
         key_sanitizer=StringSanitizer(
-            allowed_charset=string.ascii_lowercase + string.digits + '-',
+            allowed_charset=string.ascii_lowercase + string.digits + '-_',
             must_start_with_letter=True,
             shortening=ShorteningMethod.HASH,
             max_length=20,
@@ -289,7 +290,7 @@ def test_shorten_reserves_room_for_leading_letter() -> None:
     # shorten() is called directly with a budget below the sanitizer's own max_length. When the hashed digest
     # starts with a non-letter, the leading letter prepended on reapply must not overflow the budget.
     sanitizer = StringSanitizer(
-        allowed_charset=string.ascii_lowercase + string.digits + '-',
+        allowed_charset=string.ascii_lowercase + string.digits + '-_',
         must_start_with_letter=True,
         shortening=ShorteningMethod.HASH,
         max_length=20,
@@ -325,8 +326,38 @@ def test_post_init_rejects_uppercase_leading_letter_fallback() -> None:
 
 
 def test_post_init_allows_uppercase_leading_letter_without_must_start() -> None:
-    # Leading letter is unused without must_start_with_letter, so its case is irrelevant.
-    StringSanitizer(lowercase=True, allowed_charset=string.ascii_uppercase)
+    # Leading letter is unused without must_start_with_letter, so its case is irrelevant. '_' is in the charset
+    # so the default replacement is valid.
+    StringSanitizer(lowercase=True, allowed_charset=string.ascii_uppercase + '_')
+
+
+def test_post_init_rejects_replacement_outside_charset() -> None:
+    # A replacement outside allowed_charset would be re-replaced on shorten()'s second pass, making the output
+    # length-dependent, so it is rejected at construction.
+    with pytest.raises(ValueError, match=r'replacement .* must consist of characters in allowed_charset'):
+        StringSanitizer(allowed_charset='abc', replacement='_')
+
+
+def test_post_init_rejects_chars_mapping_value_outside_charset() -> None:
+    with pytest.raises(ValueError, match=r'chars_mapping\[c\] value X must consist of characters in allowed_charset'):
+        StringSanitizer(allowed_charset='ab_', chars_mapping={'c': 'X'})
+
+
+def test_post_init_allows_replacement_outside_charset_without_sanitize() -> None:
+    # With charset sanitization off, replacements are never substituted, so the requirement does not apply.
+    StringSanitizer(allowed_charset='abc', replacement='_', sanitize_charset=False)
+
+
+def test_hash_charset_mapping_is_length_independent() -> None:
+    # A chars_mapping value within the charset survives shorten()'s rule re-run unchanged, so a mapped character
+    # produces the same output regardless of the surrounding string's length.
+    sanitizer = StringSanitizer(
+        allowed_charset=string.ascii_lowercase + string.digits + '-_<>',
+        chars_mapping={'"': '<quote>'},
+        max_length=12,
+    )
+    assert sanitizer('a"b') == 'a<quote>b'
+    assert sanitizer('a"b' + 'x' * 50).startswith('a<quote>b')
 
 
 def test_post_init_rejects_hash_charset_without_hex_and_dash() -> None:

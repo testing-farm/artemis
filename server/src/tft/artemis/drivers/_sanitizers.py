@@ -123,6 +123,21 @@ class StringSanitizer:
             if self.must_start_with_letter and self._leading_letter != self._leading_letter.lower():
                 raise ValueError(f'leading letter {self._leading_letter} must be lowercase')
 
+        # Replacement text is substituted in for disallowed characters, but each substitution runs only once, so a
+        # replacement or chars_mapping value containing characters outside allowed_charset would survive the first
+        # pass unchanged. shorten() re-runs the rules, and that second pass would then replace those characters,
+        # making the output depend on the string's length. Require every replacement to be inside allowed_charset
+        # so the rules stay idempotent.
+        if self.sanitize_charset:
+            allowed = set(self.allowed_charset)
+            if not set(self.replacement) <= allowed:
+                raise ValueError(f'replacement {self.replacement} must consist of characters in allowed_charset')
+            for char_k, char_v in (self.chars_mapping or {}).items():
+                if not set(char_v) <= allowed:
+                    raise ValueError(
+                        f'chars_mapping[{char_k}] value {char_v} must consist of characters in allowed_charset'
+                    )
+
         # Hash shortening emits a hex digest joined to the head by '-', then re-runs the sanitizer rules. Any
         # character outside allowed_charset is replaced at that point, which would destroy the digest's entropy
         # and let distinct inputs collide. Require the digest alphabet (lowercase hex) and the '-' separator to be
