@@ -42,6 +42,17 @@ def test_serialize_tags() -> None:
     ]
 
 
+def test_tag_key_sanitizer_mapping_is_length_independent() -> None:
+    # The key sanitizer re-runs its rules when shortening a long key. A chars_mapping value outside the key
+    # charset would be re-replaced on that second pass, so a mapped character ('"' -> '<quote>') would survive in
+    # short keys but turn into replacements in long ones. '<>' are in the charset, keeping the output consistent.
+    key_sanitizer = tft.artemis.drivers.aws._sanitize_tags.key_sanitizer
+    short = key_sanitizer('a"b')
+    long = key_sanitizer('a"b' + 'x' * 200)
+    assert short == 'a<quote>b'
+    assert long.startswith('a<quote>b')
+
+
 def test_tags_to_tags_specifications() -> None:
     serialized_tags = (
         '{Key=tag1,Value="value1"},'
