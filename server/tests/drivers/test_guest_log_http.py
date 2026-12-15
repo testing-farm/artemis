@@ -202,8 +202,9 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
             ),
             TAIL_SEARCH_LIMIT + 1,
         ),
-        # Range of an empty log cannot be satisfied.
+        # Some servers refuse a range of an empty log, and do not always tell the length of the log.
         (416, b'', {'Content-Range': 'bytes */0'}, '', 0),
+        (416, b'', {}, '', 0),
     ],
     ids=[
         'small-log',
@@ -220,6 +221,7 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
         'range-ignored-lying-content-length',
         'range-ignored-without-content-length',
         'empty-log',
+        'empty-log-without-content-range',
     ],
 )
 def test_content(
@@ -267,16 +269,38 @@ def test_tail_across_chunks(
     assert response.raw.bytes_read == len(body)
 
 
+def test_unknown_encoding(
+    logger: ContextAdapter, mockpatch: MockPatcher, guest_log: MagicMock, max_size: MagicMock
+) -> None:
+    response = make_response(200, 'ž123'.encode())
+    response.encoding = 'x-unknown'
+
+    mockpatch(requests, 'get', return_value=response)
+
+    r_progress = fetch(logger, guest_log)
+
+    assert r_progress.is_ok
+    assert r_progress.unwrap().blobs[0].content == 'ž123'
+
+
 @pytest.mark.parametrize(
     ('outcome', 'expected_message'),
     [
         (make_response(500, b'oops'), 'failed to fetch log'),
+        # A non-empty log must not be replaced by an empty one.
+        (make_response(416, headers={'Content-Range': 'bytes */5000'}), 'failed to fetch log'),
         (requests.exceptions.ConnectionError('connection refused'), 'failed to fetch guest log'),
         # Errors raised while reading the body come from urllib3, not from requests.
         (make_response(206, raw_class=BrokenBytesIO), 'failed to fetch guest log'),
         (make_response(200, raw_class=BrokenBytesIO), 'failed to fetch guest log'),
     ],
-    ids=['http-error', 'connection-error', 'body-error-partial-content', 'body-error-range-ignored'],
+    ids=[
+        'http-error',
+        'range-not-satisfiable-non-empty-log',
+        'connection-error',
+        'body-error-partial-content',
+        'body-error-range-ignored',
+    ],
 )
 def test_error(
     logger: ContextAdapter,

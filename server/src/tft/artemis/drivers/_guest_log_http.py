@@ -115,7 +115,13 @@ def _parse_content_range(response: requests.Response) -> tuple[Optional[int], Op
 def _decode(response: requests.Response, content: bytes) -> str:
     # Mirror what `requests.Response.text` would do, except for the guessing of the encoding: guessing
     # needs the whole body, and the body may be cut in the middle of a multibyte character.
-    return content.decode(response.encoding or 'utf-8', errors='replace')
+    try:
+        return content.decode(response.encoding or 'utf-8', errors='replace')
+
+    # `errors='replace'` does not cover an encoding Python does not know, e.g. a misspelled `charset` parameter
+    # of `Content-Type`. Like `Response.text`, fall back to UTF-8.
+    except LookupError:
+        return content.decode('utf-8', errors='replace')
 
 
 def _download(
@@ -144,8 +150,13 @@ def _download(
             verify=not KNOB_DISABLE_CERT_VERIFICATION.value,
             timeout=KNOB_HTTP_TIMEOUT.value,
         ) as response:
-            # Range of an empty log cannot be satisfied.
-            if response.status_code == requests.codes.requested_range_not_satisfiable:
+            # RFC 9110 says a suffix range is satisfiable even when the log is empty, but some servers refuse it.
+            # Their `416` should carry the length of the log in `Content-Range`. Only a zero length, or no length
+            # at all, means the log is empty: any other `416` is an error, because the empty log would replace
+            # the stored one.
+            if response.status_code == requests.codes.requested_range_not_satisfiable and (
+                response.headers.get('Content-Range', 'bytes */0').strip() == 'bytes */0'
+            ):
                 return Ok(('', None))
 
             if not response.ok:
