@@ -30,7 +30,10 @@ class ShorteningMethod(enum.Enum):
     TRUNCATE = 'truncate'
 
     #: The head of the string is kept, and the rest is replaced with a hash of the whole string. Unlike
-    #: :py:attr:`TRUNCATE`, two long strings sharing a prefix remain distinct.
+    #: :py:attr:`TRUNCATE`, two long strings sharing a prefix remain distinct. The hashed result (lowercase hex
+    #: digest joined to the head by ``-``) is re-run through the sanitizer rules, so :py:attr:`allowed_charset`
+    #: must contain the lowercase hex digits and ``-``; otherwise those characters would be replaced and the
+    #: digest's entropy lost. :py:meth:`StringSanitizer.__post_init__` enforces this.
     HASH = 'hash'
 
 
@@ -119,6 +122,18 @@ class StringSanitizer:
             # The leading letter is prepended after lowercasing too, so it must also be lowercase.
             if self.must_start_with_letter and self._leading_letter != self._leading_letter.lower():
                 raise ValueError(f'leading letter {self._leading_letter} must be lowercase')
+
+        # Hash shortening emits a hex digest joined to the head by '-', then re-runs the sanitizer rules. Any
+        # character outside allowed_charset is replaced at that point, which would destroy the digest's entropy
+        # and let distinct inputs collide. Require the digest alphabet (lowercase hex) and the '-' separator to be
+        # allowed. Only relevant when charset sanitization is on; otherwise the re-run leaves the digest intact.
+        if self.shortening == ShorteningMethod.HASH and self.sanitize_charset:
+            missing = (set(string.hexdigits.lower()) | {'-'}) - set(self.allowed_charset)
+            if missing:
+                raise ValueError(
+                    'allowed_charset must contain lowercase hex digits and "-" for hash shortening; '
+                    f'missing {"".join(sorted(missing))!r}'
+                )
 
         # A hash-shortened string that needs a leading letter must leave room for both.
         # When the head is empty the result is the digest alone (min(HASH_LENGTH, max_length) chars);

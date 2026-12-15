@@ -236,7 +236,8 @@ def test_tags_combined_limit_runs_key_sanitizer_shortening() -> None:
     # gets hashed to the tag budget rather than cut.
     sanitizer = TagsSanitizer(
         key_sanitizer=StringSanitizer(
-            allowed_charset=string.ascii_lowercase,
+            # HASH requires the hex digits and '-' in the charset so the digest survives the rule re-run.
+            allowed_charset=string.ascii_lowercase + string.digits + '-',
             shortening=ShorteningMethod.HASH,
             max_length=20,
         ),
@@ -270,7 +271,7 @@ def test_tags_hash_key_trim_reserves_leading_letter(raw: str) -> None:
     # push the key past max_tag_length.
     sanitizer = TagsSanitizer(
         key_sanitizer=StringSanitizer(
-            allowed_charset=string.ascii_lowercase + string.digits,
+            allowed_charset=string.ascii_lowercase + string.digits + '-',
             must_start_with_letter=True,
             shortening=ShorteningMethod.HASH,
             max_length=20,
@@ -288,7 +289,7 @@ def test_shorten_reserves_room_for_leading_letter() -> None:
     # shorten() is called directly with a budget below the sanitizer's own max_length. When the hashed digest
     # starts with a non-letter, the leading letter prepended on reapply must not overflow the budget.
     sanitizer = StringSanitizer(
-        allowed_charset=string.ascii_lowercase + string.digits,
+        allowed_charset=string.ascii_lowercase + string.digits + '-',
         must_start_with_letter=True,
         shortening=ShorteningMethod.HASH,
         max_length=20,
@@ -326,3 +327,35 @@ def test_post_init_rejects_uppercase_leading_letter_fallback() -> None:
 def test_post_init_allows_uppercase_leading_letter_without_must_start() -> None:
     # Leading letter is unused without must_start_with_letter, so its case is irrelevant.
     StringSanitizer(lowercase=True, allowed_charset=string.ascii_uppercase)
+
+
+def test_post_init_rejects_hash_charset_without_hex_and_dash() -> None:
+    # HASH re-runs the sanitizer rules over the hex digest + '-' separator; a charset missing those would
+    # replace them and collapse the digest's entropy, so construction must fail.
+    with pytest.raises(ValueError, match=r'hex digits and "-" for hash shortening'):
+        StringSanitizer(
+            allowed_charset=string.ascii_lowercase + '_',
+            max_length=12,
+            shortening=ShorteningMethod.HASH,
+        )
+
+
+def test_post_init_allows_hash_charset_without_sanitize() -> None:
+    # With charset sanitization off, the digest is never re-sanitized, so the hex/'-' requirement does not apply.
+    StringSanitizer(
+        allowed_charset=string.ascii_lowercase,
+        sanitize_charset=False,
+        max_length=12,
+        shortening=ShorteningMethod.HASH,
+    )
+
+
+def test_hash_charset_with_hex_preserves_entropy() -> None:
+    # A valid HASH charset (hex digits + '-') keeps 2000 shared-prefix inputs distinct, instead of collapsing
+    # them when the digest is mangled by the rule re-run.
+    sanitizer = StringSanitizer(
+        allowed_charset=string.ascii_lowercase + string.digits + '-_',
+        max_length=12,
+        shortening=ShorteningMethod.HASH,
+    )
+    assert len({sanitizer('a' * 20 + str(i)) for i in range(2000)}) == 2000
