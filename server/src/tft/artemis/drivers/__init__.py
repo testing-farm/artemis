@@ -410,6 +410,7 @@ def parse_size(value: str) -> SizeType:
     Parse a size, e.g. ``32 MiB`` or ``1 GB``. A number without units is a number of bytes.
 
     :raises pint.DimensionalityError: when the value is not a size, e.g. ``10 s``.
+    :raises ValueError: when the value is smaller than one byte, e.g. ``0`` or ``-1 MiB``.
     """
 
     size = UNITS(value.strip())
@@ -417,15 +418,21 @@ def parse_size(value: str) -> SizeType:
     if size.unitless:
         size = size * UNITS.bytes
 
-    return cast(SizeType, size.to(UNITS.bytes))
+    size = size.to(UNITS.bytes)
+
+    if size.magnitude < 1:
+        raise ValueError(f'size must be at least 1 byte: {value}')
+
+    return cast(SizeType, size)
 
 
 KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE: Knob[SizeType] = Knob(
     'pool.update-guest-request.log-max-size',
     """
     The maximum size of a guest log Artemis downloads over HTTP and stores as a blob, e.g. `32 MiB` or `1 GB`.
-    A number without units is a number of bytes. Larger logs are truncated: only their tail is stored (or their head,
-    when the remote server does not support range requests), together with a note pointing to the full log.
+    A number without units is a number of bytes. Larger logs are truncated: only their tail is stored, together with
+    a note pointing to the full log. When the remote server does not support range requests, Artemis reads at most
+    8 times the limit; a log larger than that keeps its head, or, when its size is unknown, the last bytes read.
     """,
     has_db=False,
     per_entity=True,

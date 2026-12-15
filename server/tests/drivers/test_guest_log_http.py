@@ -10,6 +10,7 @@ import pint
 import pytest
 import requests
 import requests.structures
+import urllib3.exceptions
 from gluetool.log import ContextAdapter
 from gluetool.result import Ok
 from tmt.hardware import UNITS
@@ -43,11 +44,25 @@ class CountingBytesIO(io.BytesIO):
         return data
 
 
-def make_response(status_code: int, body: bytes = b'', headers: Optional[dict[str, str]] = None) -> requests.Response:
+class BrokenBytesIO(io.BytesIO):
+    """
+    A response body whose connection breaks before the body ends.
+    """
+
+    def read(self, size: Optional[int] = -1, decode_content: Optional[bool] = None) -> bytes:
+        raise urllib3.exceptions.ProtocolError('Connection broken: IncompleteRead(100 bytes read, 100 more expected)')
+
+
+def make_response(
+    status_code: int,
+    body: bytes = b'',
+    headers: Optional[dict[str, str]] = None,
+    raw_class: type[io.BytesIO] = CountingBytesIO,
+) -> requests.Response:
     response = requests.Response()
     response.status_code = status_code
     response.headers = requests.structures.CaseInsensitiveDict(headers or {})
-    response.raw = CountingBytesIO(body)
+    response.raw = raw_class(body)
     response.encoding = 'utf-8'
     response.url = URL
 
@@ -257,8 +272,11 @@ def test_tail_across_chunks(
     [
         (make_response(500, b'oops'), 'failed to fetch log'),
         (requests.exceptions.ConnectionError('connection refused'), 'failed to fetch guest log'),
+        # Errors raised while reading the body come from urllib3, not from requests.
+        (make_response(206, raw_class=BrokenBytesIO), 'failed to fetch guest log'),
+        (make_response(200, raw_class=BrokenBytesIO), 'failed to fetch guest log'),
     ],
-    ids=['http-error', 'connection-error'],
+    ids=['http-error', 'connection-error', 'body-error-partial-content', 'body-error-range-ignored'],
 )
 def test_error(
     logger: ContextAdapter,
@@ -327,6 +345,12 @@ def test_parse_size(value: str, expected: int) -> None:
 def test_parse_size_not_a_size() -> None:
     with pytest.raises(pint.DimensionalityError):
         tft.artemis.drivers.parse_size('10 s')
+
+
+@pytest.mark.parametrize('value', ['0', '0 MiB', '0.5', '-1 MiB'])
+def test_parse_size_too_small(value: str) -> None:
+    with pytest.raises(ValueError, match='size must be at least 1 byte'):
+        tft.artemis.drivers.parse_size(value)
 
 
 def test_max_size_with_units(

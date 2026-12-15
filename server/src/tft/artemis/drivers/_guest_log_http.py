@@ -11,6 +11,7 @@ from typing import Optional
 
 import gluetool.log
 import requests
+import urllib3.exceptions
 from gluetool.result import Error, Ok, Result
 from tmt.hardware import UNITS
 
@@ -201,7 +202,9 @@ def _download(
 
             return Ok((text, f'[Artemis: log truncated, showing {kept} of {complete}. Full log: {url}]\n'))
 
-    except requests.exceptions.RequestException as exc:
+    # The body is read with `response.raw.read()`, and errors raised while reading it come from urllib3: unlike
+    # `Response.content` or `iter_content()`, the raw stream does not wrap them in `requests` exceptions.
+    except (requests.exceptions.RequestException, urllib3.exceptions.HTTPError) as exc:
         return Error(Failure.from_exc('failed to fetch guest log', exc, url=url))
 
 
