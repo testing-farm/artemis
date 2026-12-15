@@ -104,7 +104,7 @@ class ObjectCache:
             # It is tempting to move `populate` call out of the lock-protected section, but there is no usable entry
             # an unblocked threads could use. They would reach this place, realize there's no valid entry, would try
             # to populate the cache - and eventually, multiple threads could perform this dance, but they woudl all
-            # fetch the same content, given the short window. makign sure only one would do the work, and other threads
+            # fetch the same content, given the short window. making sure only one would do the work, and other threads
             # would wait, since thay cannot really continue anyway.
             r_populate = populate()
 
