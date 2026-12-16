@@ -1,6 +1,7 @@
 # Copyright Contributors to the Testing Farm project.
 # SPDX-License-Identifier: Apache-2.0
 
+import collections
 import contextlib
 import dataclasses
 import enum
@@ -36,6 +37,7 @@ from typing import (
 import dramatiq
 import dramatiq.brokers.rabbitmq
 import dramatiq.brokers.stub
+import dramatiq.compat
 import dramatiq.message
 import dramatiq.middleware.age_limit
 import dramatiq.middleware.callbacks
@@ -80,6 +82,51 @@ from tmt.hardware import UNITS
 from typing_extensions import ParamSpec
 
 __VERSION__ = importlib.metadata.version('tft-artemis')
+
+# Hotpatch a logging deadlock in Dramatiq: `StreamablePipe.write` is not serialized. A message larger than `PIPE_BUF`
+# is not written to the pipe atomically, and above 16 KiB `Connection.send_bytes` sends the length header and the body
+# as separate `write()` calls. Concurrent writers in one worker process (dramatiq's root handler, gluetool's handler,
+# raw `sys.stderr` writes) can interleave them, the parent's `watch_logs` thread reads a garbled length and blocks, and
+# all worker pipes stop draining.
+_orig_write = dramatiq.compat.StreamablePipe.write
+
+_LOG_MESSAGE_QUEUE: collections.deque[str] = collections.deque()
+_PIPE_LOCK = threading.Lock()
+
+
+def _locked_write(self: dramatiq.compat.StreamablePipe, s: str) -> None:
+    # First, put our message into queue. Maybe we will emit it, maybe another thread will, who knows.
+    _LOG_MESSAGE_QUEUE.append(s)
+
+    # Repeat a sequence of steps: try to acquire the pipe lock - if we fail, someone else is already writing, we can
+    # just leave, they should take care of our message too. If we succeed in taking the lock, flush as many message
+    # as possible. Try checking the queue before leaving, to make sure there are no messages: if another thread added
+    # a message after we saw the empty queue but before we release the lock, such message would not be emitted by
+    # neither of both threads.
+    while _LOG_MESSAGE_QUEUE:
+        acquired: bool = False
+
+        try:
+            acquired = _PIPE_LOCK.acquire(blocking=False)
+
+            if not acquired:
+                return
+
+            while True:
+                try:
+                    message = _LOG_MESSAGE_QUEUE.popleft()
+
+                except IndexError:
+                    break
+
+                _orig_write(self, message)  # type: ignore[no-untyped-call]
+
+        finally:
+            if acquired:
+                _PIPE_LOCK.release()
+
+
+dramatiq.compat.StreamablePipe.write = _locked_write  # type: ignore[method-assign]
 
 
 # Install additional Jinja2 filters. This must be done before we call `render_template` for the first
