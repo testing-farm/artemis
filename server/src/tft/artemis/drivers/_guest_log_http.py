@@ -29,32 +29,12 @@ from . import (
 CONTENT_RANGE_PATTERN = re.compile(r'^bytes\s+(\d+)-(\d+)/(\d+|\*)$')
 
 
-def _read_at_most(response: requests.Response, limit: int) -> tuple[bytes, bool]:
-    """
-    Read the response body, but never keep more than ``limit`` bytes in memory.
-
-    The function consumes the body, and it must be called just once per response: the extra byte read to detect
-    a longer body is dropped, and any following read would miss it.
-
-    :param response: a streamed response to read from.
-    :param limit: the maximum number of bytes to return.
-    :returns: a tuple of two items, the body, or its first ``limit`` bytes, and a boolean which is set when the body
-        was longer than ``limit`` bytes.
-    """
-
-    # One extra byte tells whether the body is longer than the limit. `read()` with an amount keeps reading until
-    # it collects that many bytes or the body ends.
-    content = response.raw.read(limit + 1, decode_content=True)
-
-    return content[:limit], len(content) > limit
-
-
 def _read_tail(response: requests.Response, limit: int, read_limit: int) -> tuple[bytes, int, bool]:
     """
     Read the response body, but keep only its last ``limit`` bytes in memory, and stop after ``read_limit`` bytes.
 
-    The function consumes the body, and it must be called just once per response, for the same reason as
-    :py:func:`_read_at_most`.
+    The function consumes the body, and it must be called just once per response: the extra byte read to detect
+    a longer body is dropped, and any following read would miss it.
 
     :param response: a streamed response to read from.
     :param limit: the maximum number of bytes to return.
@@ -167,7 +147,7 @@ def _download(
                 return Error(failure_from_response(response))
 
             if response.status_code == requests.codes.partial_content:
-                content, overflow = _read_at_most(response, max_size)
+                content, _, overflow = _read_tail(response, max_size, max_size)
                 first_byte, complete_size = _parse_content_range(response)
 
             else:
@@ -176,8 +156,7 @@ def _download(
 
                 if complete_size is not None and complete_size > read_limit:
                     # Too large to download just for its tail, keep the head.
-                    content, overflow = _read_at_most(response, max_size)
-                    first_byte = 0
+                    content, first_byte, overflow = _read_tail(response, max_size, max_size)
 
                 else:
                     content, first_byte, overflow = _read_tail(response, max_size, read_limit)
