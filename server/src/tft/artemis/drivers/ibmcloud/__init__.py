@@ -16,7 +16,9 @@ from gluetool.result import Error, Ok, Result
 from returns.pipeline import is_successful
 from returns.result import Failure as _Error, Result as _Result, Success as _Ok
 
-from tft.artemis.drivers import (
+from ... import Failure, rewrap_to_gluetool
+from ...db import GuestRequest, Transaction
+from ...drivers import (
     UNKNOWN_FLAVOR_NAME,
     BackendFlavorT,
     CLISessionPermanentDir,
@@ -33,12 +35,9 @@ from tft.artemis.drivers import (
     ResourceCreationRequest,
     ResourceManager,
     Tags,
-    create_sanitize_tags,
 )
-
-from ... import Failure, rewrap_to_gluetool
-from ...db import GuestRequest, Transaction
 from ...environment import Flavor
+from .._sanitizers import StringSanitizer, TagsSanitizer
 
 # Limits imposed on tags in IBM cloud.
 # https://cloud.ibm.com/docs/account?topic=account-tag&interface=ui#limits
@@ -145,9 +144,12 @@ class InstanceCreationOutcome(ResourceCreationOutcome[IBMCloudInstanceT]):
     image: PoolImageInfo
 
 
-_sanitize_tags = create_sanitize_tags(
-    allowed_charset=TAG_ALLOWED_CHARACTERS,
-    max_key_value_length=TAG_MAX_LENGTH,
+_tag_sanitizer = StringSanitizer(allowed_charset=TAG_ALLOWED_CHARACTERS)
+
+_sanitize_tags = TagsSanitizer(
+    key_sanitizer=_tag_sanitizer,
+    value_sanitizer=_tag_sanitizer,
+    max_tag_length=TAG_MAX_LENGTH,
     delim_len=1,
     delim_optional=True,
 )
@@ -161,9 +163,7 @@ def _sanitize_tag_name(name: str) -> str:
     Artemis configuration is not necessarily the tag name the cloud ends up storing.
     """
 
-    sanitized_name, _ = next(iter(_sanitize_tags({name: ''})))
-
-    return sanitized_name.lower()
+    return _tag_sanitizer(name).lower()
 
 
 def _sanitize_flavor_tag_value(flavor_tag: str, flavor_name: str) -> str:

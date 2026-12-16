@@ -85,7 +85,6 @@ from . import (
     Tags,
     WatchdogState,
     create_error_cause_extractor,
-    create_sanitize_tags,
     guest_log_updater,
     run_cli_tool,
 )
@@ -94,6 +93,7 @@ from ._image_flavor_filtering import (
     FilterRuling,
     image_flavor_filter,
 )
+from ._sanitizers import StringSanitizer, TagsSanitizer
 
 #
 # Custom typing types
@@ -246,12 +246,20 @@ error_cause_extractor = create_error_cause_extractor(
 # AWS limits tag name to 128 chars and value to 256 chars. Additionally, EC2 supposedly allows any UTF-8 value within
 # tags but this is not necessarily true across all AWS services. Restrict keys to letters, digits and '+-=._:/@'.
 # See https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html#tag-basics
-TAG_KEY_ALLOWED_CHARACTERS = string.ascii_letters + string.digits + '+-=._:/@ '
+# '<>' are allowed so TAG_FORBIDDEN_CHARS_MAPPING values (e.g. '<quote>') stay within the charset: StringSanitizer
+# re-runs its rules when shortening a key, and a mapping replacement outside the charset would be re-replaced,
+# making the output depend on the key's length. The value charset (printable) already permits '<>'.
+TAG_KEY_ALLOWED_CHARACTERS = string.ascii_letters + string.digits + '+-=._:/@ <>'
 # Quotes and backslashes in the value are replaced: values are double-quoted when passed to AWS CLI (see
 # `_serialize_tags()`), and the shorthand parser would treat them as an end of the value or an escape sequence.
 TAG_VALUE_ALLOWED_CHARACTERS = string.printable.replace('"', '').replace("'", '').replace('\\', '')
 TAG_KEY_MAX_LENGTH = 128
 TAG_VALUE_MAX_LENGTH = 256
+TAG_FORBIDDEN_CHARS_MAPPING = {
+    '"': '<quote>',
+    "'": '<singlequote>',
+    '\\': '<backslash>',
+}
 
 
 AWS_INSTANCE_SPECIFICATION = Template("""
@@ -1446,16 +1454,17 @@ def create_network_interfaces(
     return Ok(r_nics.unwrap())
 
 
-_sanitize_tags = create_sanitize_tags(
-    allowed_charset=TAG_VALUE_ALLOWED_CHARACTERS,
-    allowed_key_charset=TAG_KEY_ALLOWED_CHARACTERS,
-    max_key_length=TAG_KEY_MAX_LENGTH,
-    max_value_length=TAG_VALUE_MAX_LENGTH,
-    tag_chars_mapping={
-        '"': '<quote>',
-        "'": '<singlequote>',
-        '\\': '<backslash>',
-    },
+_sanitize_tags = TagsSanitizer(
+    key_sanitizer=StringSanitizer(
+        allowed_charset=TAG_KEY_ALLOWED_CHARACTERS,
+        max_length=TAG_KEY_MAX_LENGTH,
+        chars_mapping=TAG_FORBIDDEN_CHARS_MAPPING,
+    ),
+    value_sanitizer=StringSanitizer(
+        allowed_charset=TAG_VALUE_ALLOWED_CHARACTERS,
+        max_length=TAG_VALUE_MAX_LENGTH,
+        chars_mapping=TAG_FORBIDDEN_CHARS_MAPPING,
+    ),
 )
 
 
