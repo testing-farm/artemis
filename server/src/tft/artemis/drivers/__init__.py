@@ -426,13 +426,29 @@ def parse_size(value: str) -> SizeType:
     return cast(SizeType, size)
 
 
+def parse_positive_int(value: str) -> int:
+    """
+    Parse a positive integer.
+
+    :raises ValueError: when the value is not an integer, or when it is smaller than one.
+    """
+
+    number = int(value)
+
+    if number < 1:
+        raise ValueError(f'value must be at least 1: {value}')
+
+    return number
+
+
 KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE: Knob[SizeType] = Knob(
     'pool.update-guest-request.log-max-size',
     """
     The maximum size of a guest log Artemis downloads over HTTP and stores as a blob, e.g. `32 MiB` or `1 GB`.
     A number without units is a number of bytes. Larger logs are truncated: only their tail is stored, together with
     a note pointing to the full log. When the remote server does not support range requests, Artemis reads at most
-    8 times the limit; a log larger than that keeps its head, or, when its size is unknown, the last bytes read.
+    `pool.update-guest-request.log-tail-search-factor` times the limit; a log larger than that keeps its head, or,
+    when its size is unknown, the last bytes read.
     """,
     has_db=False,
     per_entity=True,
@@ -440,6 +456,34 @@ KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE: Knob[SizeType] = Knob(
     cast_from_str=parse_size,
     default=UNITS('32 MiB'),
     default_label='32 MiB',
+    cast_to_str=str,
+)
+
+KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR: Knob[int] = Knob(
+    'pool.update-guest-request.log-tail-search-factor',
+    """
+    When the remote server does not support range requests, Artemis reads the guest log looking for its tail, but
+    stops after this many times `pool.update-guest-request.log-max-size`. That bounds the time and bandwidth spent
+    on a single log. Must be at least 1.
+    """,
+    has_db=False,
+    per_entity=True,
+    envvar='ARTEMIS_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR',
+    cast_from_str=parse_positive_int,
+    default=8,
+)
+
+KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_CHUNK_SIZE: Knob[SizeType] = Knob(
+    'pool.update-guest-request.log-tail-search-chunk-size',
+    """
+    The size of chunks Artemis reads while looking for the tail of a guest log, e.g. `1 MiB` or `64 KiB`. A number
+    without units is a number of bytes.
+    """,
+    has_db=False,
+    envvar='ARTEMIS_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_CHUNK_SIZE',
+    cast_from_str=parse_size,
+    default=UNITS('1 MiB'),
+    default_label='1 MiB',
     cast_to_str=str,
 )
 

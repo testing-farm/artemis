@@ -1566,7 +1566,37 @@ of crashed resources.
 5+|The maximum size of a guest log Artemis downloads over HTTP and stores as a blob, e.g. `32 MiB` or `1 GB`.
 A number without units is a number of bytes. Larger logs are truncated: only their tail is stored, together with
 a note pointing to the full log. When the remote server does not support range requests, Artemis reads at most
-8 times the limit; a log larger than that keeps its head, or, when its size is unknown, the last bytes read.
+`pool.update-guest-request.log-tail-search-factor` times the limit; a log larger than that keeps its head, or,
+when its size is unknown, the last bytes read.
+
+|`pool.update-guest-request.log-tail-search-chunk-size`
+|`parse_size`
+|`ARTEMIS_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_CHUNK_SIZE`
+|`1 MiB`
+|no
+
+
+
+5+|The size of chunks Artemis reads while looking for the tail of a guest log, e.g. `1 MiB` or `64 KiB`. A number
+without units is a number of bytes.
+
+|`pool.update-guest-request.log-tail-search-factor`
+|`parse_positive_int`
+|`ARTEMIS_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR`
+|`8`
+|no
+
+
+|`pool.update-guest-request.log-tail-search-factor:$entityname`
+|
+|`ARTEMIS_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR_$entityname`
+|
+|
+
+
+5+|When the remote server does not support range requests, Artemis reads the guest log looking for its tail, but
+stops after this many times `pool.update-guest-request.log-max-size`. That bounds the time and bandwidth spent
+on a single log. Must be at least 1.
 
 |`pool.update-guest-request.log-tick`
 |`int`

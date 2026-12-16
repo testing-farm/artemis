@@ -12,7 +12,7 @@ import requests
 import requests.structures
 import urllib3.exceptions
 from gluetool.log import ContextAdapter
-from gluetool.result import Ok
+from gluetool.result import Error, Ok
 from tmt.hardware import UNITS
 
 import tft.artemis.drivers
@@ -26,7 +26,9 @@ URL = 'https://beaker.example.com/recipes/1200665440/logs/anaconda.log'
 
 MAX_SIZE = 10
 
-TAIL_SEARCH_LIMIT = tft.artemis.drivers._guest_log_http.TAIL_SEARCH_FACTOR * MAX_SIZE
+TAIL_SEARCH_FACTOR = 8
+
+TAIL_SEARCH_LIMIT = TAIL_SEARCH_FACTOR * MAX_SIZE
 
 
 class CountingBytesIO(io.BytesIO):
@@ -90,6 +92,15 @@ def fixture_max_size(mockpatch: MockPatcher) -> MagicMock:
     )
 
 
+@pytest.fixture(name='tail_search_factor')
+def fixture_tail_search_factor(mockpatch: MockPatcher) -> MagicMock:
+    return mockpatch(
+        tft.artemis.drivers.KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR,
+        'get_value',
+        return_value=Ok(TAIL_SEARCH_FACTOR),
+    )
+
+
 def failure_from_response(response: requests.Response) -> Failure:
     return Failure('failed to fetch log', url=response.url, status_code=response.status_code)
 
@@ -104,7 +115,13 @@ def fetch(
     )
 
 
-def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: MagicMock, max_size: MagicMock) -> None:
+def test_request(
+    logger: ContextAdapter,
+    mockpatch: MockPatcher,
+    guest_log: MagicMock,
+    max_size: MagicMock,
+    tail_search_factor: MagicMock,
+) -> None:
     mock_requests_get = mockpatch(requests, 'get', return_value=make_response(200, b'0123456789'))
 
     r_progress = fetch(logger, guest_log)
@@ -118,6 +135,7 @@ def test_request(logger: ContextAdapter, mockpatch: MockPatcher, guest_log: Magi
     assert len(progress.blobs) == 1
 
     max_size.assert_called_once_with(entityname='dummy-pool:anaconda.log:dump/blob')
+    tail_search_factor.assert_called_once_with(entityname='dummy-pool:anaconda.log:dump/blob')
 
     _, kwargs = mock_requests_get.call_args
 
@@ -229,6 +247,7 @@ def test_content(
     mockpatch: MockPatcher,
     guest_log: MagicMock,
     max_size: MagicMock,
+    tail_search_factor: MagicMock,
     status_code: int,
     body: bytes,
     headers: dict[str, str],
@@ -254,8 +273,11 @@ def test_tail_across_chunks(
     monkeypatch: pytest.MonkeyPatch,
     guest_log: MagicMock,
     max_size: MagicMock,
+    tail_search_factor: MagicMock,
 ) -> None:
-    monkeypatch.setattr(tft.artemis.drivers._guest_log_http, 'TAIL_SEARCH_CHUNK_SIZE', 3)
+    monkeypatch.setattr(
+        tft.artemis.drivers.KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_CHUNK_SIZE, 'value', 3 * UNITS.bytes
+    )
 
     body = bytes(range(ord('a'), ord('a') + 26))
     response = make_response(200, body)
@@ -270,7 +292,11 @@ def test_tail_across_chunks(
 
 
 def test_unknown_encoding(
-    logger: ContextAdapter, mockpatch: MockPatcher, guest_log: MagicMock, max_size: MagicMock
+    logger: ContextAdapter,
+    mockpatch: MockPatcher,
+    guest_log: MagicMock,
+    max_size: MagicMock,
+    tail_search_factor: MagicMock,
 ) -> None:
     response = make_response(200, 'ž123'.encode())
     response.encoding = 'x-unknown'
@@ -307,6 +333,7 @@ def test_error(
     mockpatch: MockPatcher,
     guest_log: MagicMock,
     max_size: MagicMock,
+    tail_search_factor: MagicMock,
     outcome: Union[requests.Response, Exception],
     expected_message: str,
 ) -> None:
@@ -324,7 +351,11 @@ def test_error(
 
 
 def test_failure_from_response(
-    logger: ContextAdapter, mockpatch: MockPatcher, guest_log: MagicMock, max_size: MagicMock
+    logger: ContextAdapter,
+    mockpatch: MockPatcher,
+    guest_log: MagicMock,
+    max_size: MagicMock,
+    tail_search_factor: MagicMock,
 ) -> None:
     mockpatch(requests, 'get', return_value=make_response(404, b'no such log'))
 
@@ -342,6 +373,57 @@ def test_failure_from_response(
     assert failure.details['body'] == 'no such log'
 
 
+def test_tail_search_factor(
+    logger: ContextAdapter,
+    mockpatch: MockPatcher,
+    guest_log: MagicMock,
+    max_size: MagicMock,
+    tail_search_factor: MagicMock,
+) -> None:
+    tail_search_factor.return_value = Ok(2)
+
+    response = make_response(200, b'0123456789' * 1024)
+
+    mockpatch(requests, 'get', return_value=response)
+
+    r_progress = fetch(logger, guest_log)
+
+    assert r_progress.is_ok
+    assert r_progress.unwrap().blobs[0].content == (
+        f'[Artemis: log truncated, showing 10 bytes starting at byte 10 of more than 20 bytes. Full log: {URL}]\n'
+        '0123456789'
+    )
+    assert response.raw.bytes_read == 2 * MAX_SIZE + 1
+
+
+@pytest.mark.parametrize(
+    ('knob_name', 'expected_message'),
+    [
+        ('KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE', 'failed to load guest log size limit'),
+        ('KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR', 'failed to load guest log tail search factor'),
+    ],
+    ids=['max-size', 'tail-search-factor'],
+)
+def test_knob_error(
+    logger: ContextAdapter,
+    mockpatch: MockPatcher,
+    guest_log: MagicMock,
+    max_size: MagicMock,
+    tail_search_factor: MagicMock,
+    knob_name: str,
+    expected_message: str,
+) -> None:
+    mockpatch(getattr(tft.artemis.drivers, knob_name), 'get_value', return_value=Error(Failure('dummy failure')))
+    mock_requests_get = mockpatch(requests, 'get')
+
+    r_progress = fetch(logger, guest_log)
+
+    assert r_progress.is_error
+    assert r_progress.unwrap_error().message == expected_message
+
+    mock_requests_get.assert_not_called()
+
+
 def test_default_max_size() -> None:
     r_max_size = tft.artemis.drivers.KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE.get_value(
         entityname='dummy-pool:anaconda.log:dump/blob'
@@ -349,6 +431,35 @@ def test_default_max_size() -> None:
 
     assert r_max_size.is_ok
     assert r_max_size.unwrap() == UNITS('32 MiB')
+
+
+def test_default_tail_search_factor() -> None:
+    r_factor = tft.artemis.drivers.KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR.get_value(
+        entityname='dummy-pool:anaconda.log:dump/blob'
+    )
+
+    assert r_factor.is_ok
+    assert r_factor.unwrap() == 8
+
+
+def test_default_tail_search_chunk_size() -> None:
+    assert tft.artemis.drivers.KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_CHUNK_SIZE.value == UNITS('1 MiB')
+
+
+@pytest.mark.parametrize(('value', 'expected'), [('1', 1), (' 8 ', 8), ('16', 16)])
+def test_parse_positive_int(value: str, expected: int) -> None:
+    assert tft.artemis.drivers.parse_positive_int(value) == expected
+
+
+@pytest.mark.parametrize('value', ['0', '-1'])
+def test_parse_positive_int_too_small(value: str) -> None:
+    with pytest.raises(ValueError, match='value must be at least 1'):
+        tft.artemis.drivers.parse_positive_int(value)
+
+
+def test_parse_positive_int_not_an_int() -> None:
+    with pytest.raises(ValueError, match='invalid literal'):
+        tft.artemis.drivers.parse_positive_int('1.5')
 
 
 @pytest.mark.parametrize(
@@ -378,7 +489,11 @@ def test_parse_size_too_small(value: str) -> None:
 
 
 def test_max_size_with_units(
-    logger: ContextAdapter, mockpatch: MockPatcher, guest_log: MagicMock, max_size: MagicMock
+    logger: ContextAdapter,
+    mockpatch: MockPatcher,
+    guest_log: MagicMock,
+    max_size: MagicMock,
+    tail_search_factor: MagicMock,
 ) -> None:
     max_size.return_value = Ok(UNITS('1 KiB'))
 

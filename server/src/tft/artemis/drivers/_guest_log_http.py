@@ -18,17 +18,15 @@ from tmt.hardware import UNITS
 from .. import Failure
 from ..db import GuestLog
 from ..knobs import KNOB_DISABLE_CERT_VERIFICATION, KNOB_HTTP_TIMEOUT
-from . import KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE, GuestLogUpdateProgress
+from . import (
+    KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE,
+    KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_CHUNK_SIZE,
+    KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR,
+    GuestLogUpdateProgress,
+)
 
 #: Matches the ``Content-Range`` header of a partial response, e.g. ``bytes 100-199/1000``.
 CONTENT_RANGE_PATTERN = re.compile(r'^bytes\s+(\d+)-(\d+)/(\d+|\*)$')
-
-#: When a server ignores the range, Artemis reads the body looking for its tail, but stops after this many times
-#: the size limit. That bounds the time and bandwidth spent on a single log.
-TAIL_SEARCH_FACTOR = 8
-
-#: Size of chunks read while looking for the tail of a body.
-TAIL_SEARCH_CHUNK_SIZE = 1024 * 1024
 
 
 def _read_at_most(response: requests.Response, limit: int) -> tuple[bytes, bool]:
@@ -65,11 +63,13 @@ def _read_tail(response: requests.Response, limit: int, read_limit: int) -> tupl
         and a boolean which is set when the body was longer than ``read_limit`` bytes.
     """
 
+    chunk_size = int(KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_CHUNK_SIZE.value.to(UNITS.bytes).magnitude)
+
     tail = bytearray()
     position = 0
 
     while position < read_limit:
-        chunk = response.raw.read(min(TAIL_SEARCH_CHUNK_SIZE, read_limit - position), decode_content=True)
+        chunk = response.raw.read(min(chunk_size, read_limit - position), decode_content=True)
 
         if not chunk:
             return bytes(tail), position - len(tail), False
@@ -125,16 +125,20 @@ def _decode(response: requests.Response, content: bytes) -> str:
 
 
 def _download(
-    url: str, max_size: int, failure_from_response: Callable[[requests.Response], Failure]
+    url: str, max_size: int, read_limit: int, failure_from_response: Callable[[requests.Response], Failure]
 ) -> Result[tuple[str, Optional[str]], Failure]:
     """
     Download at most ``max_size`` bytes of a log.
 
     The log is requested with a suffix range, therefore servers supporting range requests return just its tail. When
     the server ignores the range, the body is read in chunks and only the last ``max_size`` bytes are kept. Reading
-    stops after :py:data:`TAIL_SEARCH_FACTOR` times ``max_size`` bytes, and when ``Content-Length`` says the log is
-    larger than that, Artemis keeps the head of the log instead. A missing or incorrect ``Content-Length`` cannot make
-    Artemis read more than that.
+    stops after ``read_limit`` bytes, and when ``Content-Length`` says the log is larger than that, Artemis keeps
+    the head of the log instead. A missing or incorrect ``Content-Length`` cannot make Artemis read more than that.
+
+    :param url: URL to download the log from.
+    :param max_size: the maximum number of bytes to keep.
+    :param read_limit: the maximum number of bytes to read when the server ignores the range.
+    :param failure_from_response: called to construct a failure for responses with an unsuccessful status code.
 
     :returns: a tuple of two items, the downloaded text, and a note describing the truncation, or ``None`` if the log
         was not truncated. Or a :py:class:`Failure` describing an error.
@@ -168,7 +172,6 @@ def _download(
 
             else:
                 # The server ignored the range and sends the whole log.
-                read_limit = TAIL_SEARCH_FACTOR * max_size
                 complete_size = _parse_int_header(response, 'Content-Length')
 
                 if complete_size is not None and complete_size > read_limit:
@@ -230,24 +233,35 @@ def fetch_guest_log_blob(
     Download a guest log from the given URL, and turn it into an unabridged guest log blob.
 
     The size of the stored content is limited by :py:data:`KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE`. A truncated log is
-    prefixed with a note saying it was truncated, its original size, and the URL of the full log.
+    prefixed with a note saying it was truncated, its original size, and the URL of the full log. When the server
+    ignores the range, at most :py:data:`KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR` times the size limit
+    is read.
 
     :param logger: logger to use for logging.
-    :param poolname: name of the pool the guest log belongs to, used for picking the size limit.
+    :param poolname: name of the pool the guest log belongs to, used for picking the size limits.
     :param guest_log: guest log to update.
     :param url: URL to download the log from.
     :param failure_from_response: called to construct a failure for responses with an unsuccessful status code.
     :returns: guest log update progress, or a :py:class:`Failure` describing an error.
     """
 
-    r_max_size = KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE.get_value(
-        entityname=f'{poolname}:{guest_log.logname}/{guest_log.contenttype.value}'
-    )
+    entityname = f'{poolname}:{guest_log.logname}/{guest_log.contenttype.value}'
+
+    r_max_size = KNOB_UPDATE_GUEST_REQUEST_LOG_MAX_SIZE.get_value(entityname=entityname)
 
     if r_max_size.is_error:
         return Error(Failure.from_failure('failed to load guest log size limit', r_max_size.unwrap_error()))
 
-    r_download = _download(url, int(r_max_size.unwrap().to(UNITS.bytes).magnitude), failure_from_response)
+    r_tail_search_factor = KNOB_UPDATE_GUEST_REQUEST_LOG_TAIL_SEARCH_FACTOR.get_value(entityname=entityname)
+
+    if r_tail_search_factor.is_error:
+        return Error(
+            Failure.from_failure('failed to load guest log tail search factor', r_tail_search_factor.unwrap_error())
+        )
+
+    max_size = int(r_max_size.unwrap().to(UNITS.bytes).magnitude)
+
+    r_download = _download(url, max_size, r_tail_search_factor.unwrap() * max_size, failure_from_response)
 
     if r_download.is_error:
         return Error(r_download.unwrap_error())
