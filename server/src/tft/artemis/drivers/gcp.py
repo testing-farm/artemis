@@ -23,7 +23,7 @@ from tmt.hardware import UNITS
 from .. import Failure, rewrap_to_gluetool
 from ..db import GuestRequest, Transaction
 from ..environment import Flavor, FlavorBoot, FlavorCpu, FlavorNetworks, FlavorVirtualization, SizeType
-from ..knobs import Knob
+from ..knobs import KNOB_HTTP_TIMEOUT, Knob
 from ..metrics import PoolResourcesMetrics, PoolResourcesUsage
 from . import (
     CommonErrorCauses,
@@ -273,7 +273,9 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
 
         try:
             images_client = compute_v1.ImagesClient.from_service_account_info(self._service_account_info)
-            image_description = images_client.get(project=image_project, image=image_name)
+            image_description = images_client.get(
+                project=image_project, image=image_name, timeout=KNOB_HTTP_TIMEOUT.value
+            )
         except google.api_core.exceptions.NotFound as exc:
             return Error(Failure.from_exc('The given imagename was not found.', exc, imagename=image_name))
 
@@ -308,7 +310,7 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
         zone = self.pool_config['zone']
 
         try:
-            flavors = self._flavors_client.list(project=project, zone=zone)
+            flavors = self._flavors_client.list(project=project, zone=zone, timeout=KNOB_HTTP_TIMEOUT.value)
         except Exception as exc:
             return _Error(Failure.from_exc('failed to list flavors', exc))
 
@@ -319,7 +321,9 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
         zone = self.pool_config['zone']
 
         try:
-            raw_instances = list(self._instances_client.list(project=project, zone=zone))
+            raw_instances = list(
+                self._instances_client.list(project=project, zone=zone, timeout=KNOB_HTTP_TIMEOUT.value)
+            )
         except Exception as exc:
             return Error(Failure.from_exc('failed to list instances', exc))
 
@@ -387,7 +391,7 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
         )
 
         try:
-            instance_info = self._instances_client.get(request=request)
+            instance_info = self._instances_client.get(request=request, timeout=KNOB_HTTP_TIMEOUT.value)
         except google.api_core.exceptions.NotFound as exc:
             failure = Failure.from_exc(
                 f'Failed to locate instance {request.instance}', exc, recoverable=False, fail_guest_request=False
@@ -457,7 +461,7 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
             zone=self.pool_config['zone'],
         )
         try:
-            self._instances_client.delete(request=request)
+            self._instances_client.delete(request=request, timeout=KNOB_HTTP_TIMEOUT.value)
         except google.api_core.exceptions.NotFound as exc:
             failure = Failure.from_exc(
                 'Instance to delete was not found', exc, recoverable=False, fail_guest_request=False
@@ -610,7 +614,7 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
         client = self._instances_client
 
         try:
-            operation = client.insert(request=request)
+            operation = client.insert(request=request, timeout=KNOB_HTTP_TIMEOUT.value)
         except google.api_core.exceptions.BadRequest as exc:
             return _Error(Failure.from_exc('Failed to create a GCP instance', exc))
         # NOTE(ivasilev) this should not happen anymore with ResourceManager approach
@@ -686,7 +690,7 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
                 return Error(Failure.from_exc('malformed image description', exc, image_info=image))
 
         res = []
-        for image in images_client.list(request_list_images):
+        for image in images_client.list(request_list_images, timeout=KNOB_HTTP_TIMEOUT.value):
             r_image = _from_image(image)
             if r_image.is_error:
                 return Error(
@@ -758,7 +762,7 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
         )
 
         try:
-            self._instances_client.reset(request=request)
+            self._instances_client.reset(request=request, timeout=KNOB_HTTP_TIMEOUT.value)
         except google.api_core.exceptions.NotFound as exc:
             return Error(Failure.from_exc('Instance to reboot was not found', exc))
         except google.api_core.exceptions.ClientError as exc:
@@ -801,7 +805,13 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
         # Resource usage - instances and flavors
         def _fetch_instances(logger: gluetool.log.ContextAdapter) -> Result[list[compute_v1.Instance], Failure]:
             return Ok(
-                list(self._instances_client.list(project=self.pool_config['project'], zone=self.pool_config['zone']))
+                list(
+                    self._instances_client.list(
+                        project=self.pool_config['project'],
+                        zone=self.pool_config['zone'],
+                        timeout=KNOB_HTTP_TIMEOUT.value,
+                    )
+                )
             )
 
         def _update_instance_usage(

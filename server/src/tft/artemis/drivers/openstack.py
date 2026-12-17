@@ -38,7 +38,7 @@ from ..environment import (
     FlavorNetworks,
     FlavorVirtualization,
 )
-from ..knobs import Knob
+from ..knobs import KNOB_HTTP_TIMEOUT, Knob
 from ..metrics import PoolMetrics, PoolNetworkResources, PoolResourcesMetrics, PoolResourcesUsage, ResourceType
 from . import (
     ConsoleUrlData,
@@ -480,7 +480,10 @@ class OpenStackDriver(
             project_name=self.pool_config['project-name'],
         )
         try:
-            sess = keystoneauth1.session.Session(auth=auth)
+            # Bound the time a single API request may take - without a timeout, a call to an unresponsive
+            # OpenStack would block the worker until the library gives up on its own, which it never does.
+            # The session's `connect_retries` defaults to 0, so a failed connection is not retried.
+            sess = keystoneauth1.session.Session(auth=auth, timeout=KNOB_HTTP_TIMEOUT.value)
             return Ok(sess)
         except Exception as exc:
             return Error(

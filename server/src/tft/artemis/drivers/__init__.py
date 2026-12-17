@@ -335,11 +335,26 @@ KNOB_DISPATCH_RESOURCE_CLEANUP_DELAY: Knob[int] = Knob(
 
 KNOB_CLI_COMMAND_TIMEOUT_PATTERNS: Knob[str] = Knob(
     'cli.command.timeout.patterns',
-    'Timeout and command patterns: "<timeout1>:<pattern1>;<timeout2>:<pattern2>;...',
+    """
+    Timeout and command patterns: "<timeout1>:<pattern1>;<timeout2>:<pattern2>;...". Patterns are matched
+    against the beginning of the complete command, and the timeout of the first matching pattern is used.
+    Commands that are given an explicit deadline, e.g. Beaker's `bkr` commands, are not affected by these
+    patterns.
+
+    The default gives the infrastructure CLI tools, e.g. `aws` or `az`, a deadline of their own, so a command
+    left waiting for an unresponsive backend cannot block a worker slot for an hour. Commands known to take
+    their time, e.g. `az vm create`, are given a larger budget.
+    """,
     has_db=False,
     envvar='ARTEMIS_CLI_COMMAND_TIMEOUT_PATTERNS',
     cast_from_str=str,
-    default=r'3600:.*',
+    default=(
+        r'900:(\S*/)?az (vm (create|restart|image list)|group delete|storage account create|resource delete) .*;'
+        r'900:(\S*/)?ibmcloud (is instance-create|pi instance (create|delete|action)) .*;'
+        r'900:(\S*/)?openstack .*server delete.*;'
+        r'300:(\S*/)?(aws|az|ibmcloud|openstack) .*;'
+        r'3600:.*'
+    ),
 )
 
 KNOB_CLI_COMMAND_TIMEOUT_KILL_DELAY: Knob[int] = Knob(

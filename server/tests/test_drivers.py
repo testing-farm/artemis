@@ -261,3 +261,88 @@ def test_generate_post_install_script_from_template_default(
     script = r_script.unwrap()
     # Make sure that resulting post-install-script is matches passed user-data
     assert script == (user_data or '')
+
+
+def _run_cli_tool_captured_command(
+    logger: gluetool.log.ContextAdapter,
+    mockpatch: MockPatcher,
+    command: list[str],
+) -> list[str]:
+    """
+    Run ``run_cli_tool`` with the given command, mocking the actual execution, and return the command
+    ``gluetool.utils.Command`` was asked to run - including the ``timeout`` wrapper, if applied.
+    """
+
+    import gluetool.utils
+
+    mock_command = mockpatch(gluetool.utils, 'Command')
+    mock_command.return_value.run.return_value = gluetool.utils.ProcessOutput(
+        cmd=[], stdout='', stderr='', exit_code=0, kwargs={}
+    )
+
+    r_output = tft.artemis.drivers.run_cli_tool(logger, command)
+
+    assert r_output.is_ok
+
+    return cast(list[str], mock_command.call_args.args[0])
+
+
+@pytest.mark.parametrize(
+    ('command', 'timeout'),
+    [
+        (['aws', 'ec2', 'describe-instances'], 300),
+        (['az', 'vm', 'show', '-d', '--ids', 'dummy-instance'], 300),
+        (['ibmcloud', 'pi', 'instance', 'list'], 300),
+        (['openstack', '--os-auth-url', 'https://example.com', 'server', 'list'], 300),
+        # A pool may configure its CLI command as an absolute path.
+        (['/usr/bin/aws', 'ec2', 'run-instances'], 300),
+        (['/usr/bin/az', 'vm', 'create', '--name', 'dummy-instance'], 900),
+        (['az', 'vm', 'create', '--name', 'dummy-instance'], 900),
+        (['az', 'vm', 'restart', '--force', '--ids', 'dummy-instance'], 900),
+        (['az', 'vm', 'image', 'list', '--all'], 900),
+        (['az', 'group', 'delete', '--name', 'dummy-group'], 900),
+        (['az', 'resource', 'delete', '--verbose', '--ids', 'dummy-resource'], 900),
+        (['ibmcloud', 'is', 'instance-create', 'dummy-name'], 900),
+        (['ibmcloud', 'pi', 'instance', 'create', 'dummy-name'], 900),
+        (['ibmcloud', 'pi', 'instance', 'delete', 'dummy-name'], 900),
+        (['ibmcloud', 'pi', 'instance', 'action', '-o', 'hard-reboot', 'dummy-name'], 900),
+        # The OpenStack command line starts with the auth options, `server delete` matches later in the command.
+        (
+            [
+                'openstack',
+                '--os-auth-url',
+                'https://example.com',
+                'server',
+                'delete',
+                '--wait',
+                'dummy-instance',
+            ],
+            900,
+        ),
+        # Commands with no explicit budget keep the generic one.
+        (['ssh', 'dummy-user@dummy-host', 'true'], 3600),
+        (['scp', 'dummy-file', 'dummy-user@dummy-host:'], 3600),
+        (['bkr', 'job-submit', 'dummy.xml'], 3600),
+    ],
+)
+def test_run_cli_tool_default_timeout_patterns(
+    command: list[str],
+    timeout: int,
+    logger: gluetool.log.ContextAdapter,
+    mockpatch: MockPatcher,
+) -> None:
+    wrapped_command = _run_cli_tool_captured_command(logger, mockpatch, command)
+
+    # `run_cli_tool` wraps commands matching one of `cli.command.timeout.patterns` in a `timeout` invocation -
+    # the timeout value is the first non-option argument of the wrapper.
+    assert wrapped_command[:7] == [
+        'timeout',
+        '--preserve-status',
+        '--kill-after',
+        str(tft.artemis.drivers.KNOB_CLI_COMMAND_TIMEOUT_KILL_DELAY.value),
+        '--signal',
+        'SIGTERM',
+        '--verbose',
+    ]
+    assert wrapped_command[7] == str(timeout)
+    assert wrapped_command[8:] == command
