@@ -3617,6 +3617,7 @@ def run_remote(
             poolname=poolname,
             commandname=commandname,
             cause_extractor=cause_extractor,
+            deadline=deadline,
         )
 
 
@@ -3666,6 +3667,7 @@ def copy_to_remote(
             poolname=poolname,
             commandname=commandname,
             cause_extractor=cause_extractor,
+            deadline=deadline,
         )
 
 
@@ -3715,6 +3717,7 @@ def copy_from_remote(
             poolname=poolname,
             commandname=commandname,
             cause_extractor=cause_extractor,
+            deadline=deadline,
         )
 
 
