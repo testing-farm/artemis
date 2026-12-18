@@ -1,6 +1,7 @@
 # Copyright Contributors to the Testing Farm project.
 # SPDX-License-Identifier: Apache-2.0
 
+import datetime
 import pathlib
 import textwrap
 from typing import Any, Optional
@@ -15,9 +16,12 @@ from gluetool.log import ContextAdapter
 from gluetool.result import Ok
 
 import tft.artemis
+import tft.artemis.db
 import tft.artemis.drivers
 import tft.artemis.drivers.beaker
 import tft.artemis.environment
+import tft.artemis.guest
+import tft.artemis.tasks
 
 from .. import MockPatcher
 
@@ -1263,6 +1267,63 @@ def test_run_bkr(
     assert r_output.is_ok
 
     assert mock_run_cli_tool.call_args.args[1] == expected_command
+
+
+@pytest.mark.usefixtures('_schema_initialized_actual')
+def test_guest_watchdog_extend_reservation_deadline(
+    logger: ContextAdapter,
+    mockpatch: MockPatcher,
+    pool: tft.artemis.drivers.beaker.BeakerDriver,
+    session: sqlalchemy.orm.session.Session,
+    transaction: tft.artemis.db.Transaction,
+) -> None:
+    """
+    The reservation-extension command, e.g. `extendtesttime.sh`, talks to the Beaker API from the guest -
+    during a Beaker outage, when the guest itself is fine, the command may block the watchdog task until
+    the generic SSH budget runs out. The watchdog must bound it with the `beaker.command-timeout.termination`
+    deadline, the same one the `bkr` commands get.
+    """
+
+    environment = tft.artemis.environment.Environment(
+        hw=tft.artemis.environment.HWRequirements(arch='x86_64'),
+        os=tft.artemis.environment.OsRequirements(compose='dummy-compose'),
+        kickstart=tft.artemis.environment.Kickstart(),
+    )
+
+    guest_request = tft.artemis.db.GuestRequest(
+        guestname='dummy-guest',
+        _environment=environment.serialize(),
+        ownername='dummy-user',
+        priorityname='dummy-priority-group',
+        poolname='beaker',
+        ctime=datetime.datetime.utcnow(),
+        state=tft.artemis.guest.GuestState.READY,
+        address='127.0.0.1',
+        ssh_keyname='dummy-key',
+        ssh_port=22,
+        ssh_username='root',
+        _pool_data={'beaker': {}},
+        _user_data={},
+    )
+
+    mock_get_master_key = mockpatch(tft.artemis.tasks, '_get_master_key')
+    mock_get_master_key.return_value = Ok(MagicMock())
+
+    mock_render_template = mockpatch(tft.artemis.drivers.beaker, 'render_template')
+    mock_render_template.return_value = Ok('echo 8 | extendtesttime.sh')
+
+    mock_run_remote = mockpatch(tft.artemis.drivers.beaker, 'run_remote')
+    mock_run_remote.return_value = Ok(MagicMock())
+
+    r_state = pool.guest_watchdog(logger=logger, session=session, transaction=transaction, guest_request=guest_request)
+
+    assert r_state.is_ok
+
+    r_timeout = tft.artemis.drivers.beaker.KNOB_BKR_COMMAND_TERMINATION_TIMEOUT.get_value(entityname='beaker')
+
+    assert r_timeout.is_ok
+
+    assert mock_run_remote.call_args.kwargs['deadline'] == datetime.timedelta(seconds=r_timeout.unwrap())
 
 
 JOB_XML_WITH_TASKS = """

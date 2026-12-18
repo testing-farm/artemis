@@ -2476,6 +2476,14 @@ class BeakerDriver(PoolDriver[BeakerErrorCauses, Instance]):
         if r_ssh_timeout.is_error:
             return Error(r_ssh_timeout.unwrap_error())
 
+        # The rendered command, e.g. `extendtesttime.sh`, talks to the Beaker API from the guest - during a Beaker
+        # outage it may happily wait for the API to answer, blocking the watchdog task. Bound it with the same
+        # deadline the `bkr` commands get, instead of the generic SSH budget it would fall back to.
+        r_command_timeout = KNOB_BKR_COMMAND_TERMINATION_TIMEOUT.get_value(entityname=self.poolname)
+
+        if r_command_timeout.is_error:
+            return Error(r_command_timeout.unwrap_error())
+
         pool_data = guest_request.pool_data.mine(self, BeakerPoolData)
 
         r_command = render_template(
@@ -2499,6 +2507,7 @@ class BeakerDriver(PoolDriver[BeakerErrorCauses, Instance]):
             poolname=self.poolname,
             commandname='bkr.extend',
             cause_extractor=self.error_cause_extractor,
+            deadline=datetime.timedelta(seconds=r_command_timeout.unwrap()),
         )
 
         if r_output.is_error:
