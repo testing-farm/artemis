@@ -18,7 +18,7 @@ from returns.pipeline import is_successful
 from returns.result import Failure as _Error, Result as _Result, Success as _Ok
 from typing_extensions import TypedDict
 
-from . import Failure, Sentry, SerializableContainer, TracingOp, partition
+from . import Failure, Sentry, SerializableContainer, TracingOp, partition, pool_health
 from .db import GuestRequest, Transaction
 from .drivers import CanAcquire, PoolCapabilities, PoolDriver, PoolLogger, Tags
 from .knobs import Knob
@@ -491,6 +491,34 @@ def policy_pool_enabled(
     return Ok(
         PolicyRuling.from_pools(pools, lambda pool: PoolPolicyRuling(pool=pool, allowed=bool(pool in allowed_pools)))
     )
+
+
+@policy_boilerplate
+def policy_pool_health(
+    logger: gluetool.log.ContextAdapter,
+    session: sqlalchemy.orm.session.Session,
+    pools: list[PoolDriver[Any, Any]],
+    guest_request: GuestRequest,
+) -> PolicyReturnType:
+    """
+    Disallow pools whose health circuit breaker is open, or half-open while another guest request is probing
+    the pool. See :py:mod:`tft.artemis.pool_health` for details.
+    """
+
+    states = pool_health.get_states(logger, session, [pool.poolname for pool in pools])
+
+    def _ruling(pool: PoolDriver[Any, Any]) -> PoolPolicyRuling:
+        state, probe = states.get(pool.poolname, (pool_health.PoolHealthState.CLOSED, None))
+
+        if state is pool_health.PoolHealthState.OPEN:
+            return PoolPolicyRuling(pool=pool, allowed=False, note='pool health circuit breaker is open')
+
+        if state is pool_health.PoolHealthState.HALF_OPEN and probe not in (None, guest_request.guestname):
+            return PoolPolicyRuling(pool=pool, allowed=False, note='pool health circuit breaker probe in progress')
+
+        return PoolPolicyRuling(pool=pool, allowed=True)
+
+    return Ok(PolicyRuling.from_pools(pools, _ruling))
 
 
 @policy_boilerplate

@@ -15,7 +15,7 @@ from typing import cast
 import gluetool.log
 import sqlalchemy.orm.session
 
-from .. import metrics
+from .. import metrics, pool_health
 from ..db import DB
 from ..guest import GuestState
 from ..routing_policies import PolicyReturnType
@@ -85,6 +85,9 @@ class Workspace(_Workspace):
             # At this point, all pools are equally worthy: we may very well use the first one.
             current_poolname = self.gr.poolname
             new_poolname = ruling.allowed_rulings[0].pool.poolname
+
+            if not pool_health.claim_probe(self.logger, self.session, new_poolname, self.guestname):
+                return self._reschedule(transaction)
 
             self.update_guest_state_and_request_task(
                 transaction,

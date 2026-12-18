@@ -33,6 +33,7 @@ from tft.artemis.routing_policies import (
     policy_one_attempt_forgiving,
     policy_one_shot_only,
     policy_pool_enabled,
+    policy_pool_health,
     policy_prefer_spot_instances,
     policy_supports_architecture,
     policy_supports_guest_logs,
@@ -73,6 +74,9 @@ POLICIES = [
     policy_pool_enabled,
     policy_use_only_when_addressed,
     policy_match_pool_name,
+    # After addressing policies, so an addressed guest request may probe the pool, but before `policy_can_acquire`,
+    # so Artemis does not talk to a broken pool.
+    policy_pool_health,
     policy_can_acquire,
     policy_supports_architecture,
     policy_supports_guest_logs,

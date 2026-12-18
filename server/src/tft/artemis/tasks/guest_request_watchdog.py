@@ -15,6 +15,7 @@ from typing import cast
 import gluetool.log
 import sqlalchemy.orm.session
 
+from .. import pool_health
 from ..db import DB
 from ..drivers import WatchdogState
 from ..guest import GuestState
@@ -95,6 +96,10 @@ class Workspace(_Workspace):
                 r = self.pool.guest_watchdog(self.logger, self.session, transaction, self.gr)
 
                 if r.is_error:
+                    pool_health.record_failure(
+                        self.logger, self.session, self.pool.poolname, self.guestname, 'guest-watchdog'
+                    )
+
                     return self._error(transaction, r, 'failed to watchdog guest')
 
                 watchdog_state: WatchdogState = r.unwrap()

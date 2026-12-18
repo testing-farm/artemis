@@ -15,7 +15,7 @@ from typing import cast
 import gluetool.log
 import sqlalchemy.orm.session
 
-from .. import Failure
+from .. import Failure, pool_health
 from ..db import DB
 from ..drivers import KNOB_UPDATE_GUEST_REQUEST_TICK, ProvisioningProgress, ProvisioningState
 from ..guest import GuestState
@@ -73,6 +73,10 @@ class Workspace(_Workspace):
                 r_progress = self.pool.update_guest(self.logger, self.session, self.gr)
 
                 if r_progress.is_error:
+                    pool_health.record_failure(
+                        self.logger, self.session, self.gr.poolname, self.guestname, 'update-guest'
+                    )
+
                     return self._error(transaction, r_progress, 'failed to update guest')
 
                 provisioning_progress = r_progress.unwrap()
@@ -101,6 +105,11 @@ class Workspace(_Workspace):
 
             # not returning here - pool was able to recover and proceed
             for failure in provisioning_progress.pool_failures:
+                if self.is_pool_enabled:
+                    pool_health.record_failure(
+                        self.logger, self.session, self.gr.poolname, self.guestname, 'pool-failure'
+                    )
+
                 self._fail(transaction, failure, 'pool encountered failure during update', no_effect=True)
 
             if provisioning_progress.state == ProvisioningState.PENDING:
@@ -146,6 +155,8 @@ class Workspace(_Workspace):
 
             elif provisioning_progress.state == ProvisioningState.COMPLETE:
                 self._progress(transaction, 'address-assigned', address=provisioning_progress.address)
+
+                pool_health.record_success(self.logger, self.gr.poolname, self.guestname)
 
                 # Running verify-ssh step is optional - user might have requested us to skip the step.
                 if skip_prepare_verify_ssh:

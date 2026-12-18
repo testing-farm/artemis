@@ -33,6 +33,7 @@ import tft.artemis
 import tft.artemis.context
 import tft.artemis.db
 import tft.artemis.drivers.localhost
+import tft.artemis.pool_health
 import tft.artemis.routing_policies
 from tft.artemis.drivers import PoolDriver
 from tft.artemis.metrics import PoolMetrics
@@ -865,3 +866,38 @@ def test_policy_use_only_when_addressed_marked_pool_with_requested(mock_inputs: 
     do_test_policy_use_only_when_addressed(
         mock_inputs, 'not-so-dummy-pool', 'dummy-pool', [pool.poolname for pool in mock_inputs.pools]
     )
+
+
+def test_policy_pool_health(mock_inputs: MockInputs, mockpatch: MockPatcher) -> None:
+    mock_logger, mock_session, _, mock_pools, mock_guest_request = mock_inputs
+
+    mock_guest_request.guestname = 'dummy-guest'
+
+    mockpatch(tft.artemis.pool_health, 'get_states').return_value = {
+        'dummy-pool': (tft.artemis.pool_health.PoolHealthState.OPEN, None),
+        'not-so-dummy-pool': (tft.artemis.pool_health.PoolHealthState.HALF_OPEN, 'another-guest'),
+        'another-cool-pool': (tft.artemis.pool_health.PoolHealthState.HALF_OPEN, 'dummy-guest'),
+    }
+
+    r_ruling = tft.artemis.routing_policies.policy_pool_health(
+        mock_logger, mock_session, mock_pools, mock_guest_request
+    )
+
+    assert r_ruling.is_ok
+    assert r_ruling.unwrap().allowed_pools == [mock_pools[2]]
+
+
+def test_policy_pool_health_free_probe(mock_inputs: MockInputs, mockpatch: MockPatcher) -> None:
+    mock_logger, mock_session, _, mock_pools, mock_guest_request = mock_inputs
+
+    mockpatch(tft.artemis.pool_health, 'get_states').return_value = {
+        'dummy-pool': (tft.artemis.pool_health.PoolHealthState.HALF_OPEN, None),
+        'not-so-dummy-pool': (tft.artemis.pool_health.PoolHealthState.CLOSED, None),
+    }
+
+    r_ruling = tft.artemis.routing_policies.policy_pool_health(
+        mock_logger, mock_session, mock_pools, mock_guest_request
+    )
+
+    assert r_ruling.is_ok
+    assert r_ruling.unwrap().allowed_pools == mock_pools

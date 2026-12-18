@@ -6,7 +6,7 @@ from typing import Optional, cast
 import gluetool.log
 import sqlalchemy.orm.session
 
-from .. import Failure, log_dict_yaml
+from .. import Failure, log_dict_yaml, pool_health
 from ..db import DB
 from ..drivers import KNOB_UPDATE_GUEST_REQUEST_TICK, PoolData, ProvisioningProgress, ProvisioningState
 from ..guest import GuestState
@@ -60,12 +60,20 @@ class Workspace(_Workspace):
                 result = self.pool.acquire_guest(self.logger, self.session, transaction, self.gr)
 
                 if result.is_error:
+                    pool_health.record_failure(
+                        self.logger, self.session, self.gr.poolname, self.guestname, 'acquire-guest'
+                    )
+
                     return self._error(transaction, result, 'failed to provision')
 
                 provisioning_progress = result.unwrap()
 
                 # not returning here - pool was able to recover and proceed
                 for failure in provisioning_progress.pool_failures:
+                    pool_health.record_failure(
+                        self.logger, self.session, self.gr.poolname, self.guestname, 'pool-failure'
+                    )
+
                     self._fail(transaction, failure, 'pool encountered failure during acquisition', no_effect=True)
 
                 # We have a guest, we can move the guest record to the next state. The guest may be unfinished,
@@ -181,6 +189,8 @@ class Workspace(_Workspace):
                     return None
 
                 self._progress(transaction, 'successfully acquired')
+
+                pool_health.record_success(self.logger, self.gr.poolname, self.guestname)
 
     @classmethod
     def create(
