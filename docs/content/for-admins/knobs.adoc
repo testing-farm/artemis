@@ -710,23 +710,6 @@ until cancelled and reprovisioned.
 
 5+|A pattern for guest resource group name
 
-|`beaker.command-timeout.termination`
-|`int`
-|`ARTEMIS_BEAKER_BKR_TIMEOUT_TERMINATION`
-|`120`
-|no
-
-
-|`beaker.command-timeout.termination:$entityname`
-|
-|`ARTEMIS_BEAKER_BKR_TIMEOUT_TERMINATION_$entityname`
-|
-|
-
-
-5+|Timeout for all `bkr` commands executed by the driver. After this many seconds, `bkr` command will be sent
-`SIGTERM`.
-
 |`beaker.command.create.template`
 |`str`
 |`ARTEMIS_BEAKER_BKR_CREATE_COMMAND_TEMPLATE`
@@ -914,6 +897,24 @@ until cancelled and reprovisioned.
 
 5+|A template for a command to run to extend Beaker reservation.
 
+|`beaker.reservation.extension.command-timeout`
+|`int`
+|`ARTEMIS_BEAKER_RESERVATION_EXTENSION_COMMAND_TIMEOUT`
+|`120`
+|no
+
+
+|`beaker.reservation.extension.command-timeout:$entityname`
+|
+|`ARTEMIS_BEAKER_RESERVATION_EXTENSION_COMMAND_TIMEOUT_$entityname`
+|
+|
+
+
+5+|Timeout, in seconds, for the reservation-extension command run on a guest by the guest watchdog, e.g.
+`extendtesttime.sh`. The command talks to the Beaker API from the guest - during a Beaker outage, when
+the guest itself is fine, it may block the watchdog task until this timeout terminates it.
+
 |`beaker.reservation.extension.time`
 |`int`
 |`ARTEMIS_BEAKER_RESERVATION_EXTENSION_TIME`
@@ -978,19 +979,19 @@ for full list of connection parameters that can be specified via URL.
 |`cli.command.timeout.patterns`
 |`str`
 |`ARTEMIS_CLI_COMMAND_TIMEOUT_PATTERNS`
-|`900:(\S*/)?az (vm (create|restart|image list)|group delete|storage account create|resource delete) .*;900:(\S*/)?ibmcloud (is instance-create|pi instance (create|delete|action)) .*;900:(\S*/)?openstack .*server delete.*;300:(\S*/)?(aws|az|ibmcloud|openstack) .*;3600:.*`
+|`900:(\S*/)?az (vm (create|restart|image list)|group delete|storage account create|resource delete) .*;900:(\S*/)?ibmcloud (is instance-create|pi instance (create|delete|action)) .*;900:(\S*/)?openstack .*server delete.*;300:(\S*/)?bkr (job-results|system-list) .*;120:(\S*/)?bkr .*;300:(\S*/)?(aws|az|ibmcloud|openstack) .*;3600:.*`
 |no
 
 
 
 5+|Timeout and command patterns: "<timeout1>:<pattern1>;<timeout2>:<pattern2>;...". Patterns are matched
 against the beginning of the complete command, and the timeout of the first matching pattern is used.
-Commands that are given an explicit deadline, e.g. Beaker's `bkr` commands, are not affected by these
-patterns.
+Commands that are given an explicit deadline, e.g. Beaker's reservation-extension command, are not
+affected by these patterns.
 
-The default gives the infrastructure CLI tools, e.g. `aws` or `az`, a deadline of their own, so a command
-left waiting for an unresponsive backend cannot block a worker slot for an hour. Commands known to take
-their time, e.g. `az vm create`, are given a larger budget.
+The default gives the infrastructure CLI tools, e.g. `aws`, `az` or `bkr`, a deadline of their own, so
+a command left waiting for an unresponsive backend cannot block a worker slot for an hour. Commands
+known to take their time, e.g. `az vm create`, are given a larger budget.
 
 |`config.dirpath`
 |`<lambda>`
