@@ -322,7 +322,13 @@ def _run_cli_tool_captured_command(
         # Commands with no explicit budget keep the generic one.
         (['ssh', 'dummy-user@dummy-host', 'true'], 3600),
         (['scp', 'dummy-file', 'dummy-user@dummy-host:'], 3600),
-        (['bkr', 'job-submit', 'dummy.xml'], 3600),
+        # `bkr` commands are no longer given an explicit deadline - they are bounded by their own pattern entries.
+        # Listing commands may return a lot of data, and are given a larger budget.
+        (['bkr', 'job-submit', 'dummy.xml'], 120),
+        (['bkr', 'job-cancel', 'J:123'], 120),
+        (['bkr', 'job-results', 'J:123'], 300),
+        (['bkr', 'system-list', '--mine'], 300),
+        (['/usr/bin/bkr', 'system-list', '--pool', 'dummy-group'], 300),
     ],
 )
 def test_run_cli_tool_default_timeout_patterns(

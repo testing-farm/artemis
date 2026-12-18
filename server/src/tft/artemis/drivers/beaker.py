@@ -105,6 +105,20 @@ KNOB_RESERVATION_EXTENSION_COMMAND_TEMPLATE: Knob[str] = Knob(
     ),
 )
 
+KNOB_RESERVATION_EXTENSION_COMMAND_TIMEOUT: Knob[int] = Knob(
+    'beaker.reservation.extension.command-timeout',
+    """
+    Timeout, in seconds, for the reservation-extension command run on a guest by the guest watchdog, e.g.
+    `extendtesttime.sh`. The command talks to the Beaker API from the guest - during a Beaker outage, when
+    the guest itself is fine, it may block the watchdog task until this timeout terminates it.
+    """,
+    has_db=False,
+    per_entity=True,
+    envvar='ARTEMIS_BEAKER_RESERVATION_EXTENSION_COMMAND_TIMEOUT',
+    cast_from_str=int,
+    default=120,
+)
+
 KNOB_RESERVATION_EXTENSION_TIME: Knob[int] = Knob(
     'beaker.reservation.extension.time',
     'A time, in seconds, to extend the guest reservation every tick of a watchdog.',
@@ -224,19 +238,6 @@ KNOB_BKR_CREATE_COMMAND_TEMPLATE: Knob[str] = Knob(
             {% endif %}
             --whiteboard {{ WHITEBOARD | shell_quote }}
         """,
-)
-
-KNOB_BKR_COMMAND_TERMINATION_TIMEOUT: Knob[int] = Knob(
-    'beaker.command-timeout.termination',
-    """
-    Timeout for all `bkr` commands executed by the driver. After this many seconds, `bkr` command will be sent
-    `SIGTERM`.
-    """,
-    has_db=False,
-    per_entity=True,
-    envvar='ARTEMIS_BEAKER_BKR_TIMEOUT_TERMINATION',
-    cast_from_str=int,
-    default=120,
 )
 
 KNOB_KICKSTART_TEMPLATE_BOOTC_FILEPATH: Knob[str] = Knob(
@@ -1368,16 +1369,14 @@ class BeakerDriver(PoolDriver[BeakerErrorCauses, Instance]):
         """
         Run bkr command with additional options
 
+        The command is not given an explicit deadline: it is bounded by the `cli.command.timeout.patterns`
+        budget for `bkr` commands, like any other CLI command run by a pool driver.
+
         :param gluetool.log.ContextAdapter logger: logger to use for logging.
         :param List(str) options: options for the command
         :returns: either a valid result, :py:class:`CLIOutput` instance, or an error with a :py:class:`Failure`
             describing the problem.
         """
-
-        r_timeout = KNOB_BKR_COMMAND_TERMINATION_TIMEOUT.get_value(entityname=self.poolname)
-
-        if r_timeout.is_error:
-            return Error(r_timeout.unwrap_error())
 
         bkr_command: list[str] = [
             'bkr',
@@ -1403,7 +1402,6 @@ class BeakerDriver(PoolDriver[BeakerErrorCauses, Instance]):
             poolname=self.poolname,
             commandname=commandname,
             cause_extractor=self.error_cause_extractor,
-            deadline=datetime.timedelta(seconds=r_timeout.unwrap()),
         )
 
         if r_run.is_error:
@@ -2477,9 +2475,9 @@ class BeakerDriver(PoolDriver[BeakerErrorCauses, Instance]):
             return Error(r_ssh_timeout.unwrap_error())
 
         # The rendered command, e.g. `extendtesttime.sh`, talks to the Beaker API from the guest - during a Beaker
-        # outage it may happily wait for the API to answer, blocking the watchdog task. Bound it with the same
-        # deadline the `bkr` commands get, instead of the generic SSH budget it would fall back to.
-        r_command_timeout = KNOB_BKR_COMMAND_TERMINATION_TIMEOUT.get_value(entityname=self.poolname)
+        # outage it may happily wait for the API to answer, blocking the watchdog task. Bound it with its own
+        # deadline, instead of the generic SSH budget it would fall back to.
+        r_command_timeout = KNOB_RESERVATION_EXTENSION_COMMAND_TIMEOUT.get_value(entityname=self.poolname)
 
         if r_command_timeout.is_error:
             return Error(r_command_timeout.unwrap_error())

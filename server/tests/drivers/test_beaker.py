@@ -1268,6 +1268,9 @@ def test_run_bkr(
 
     assert mock_run_cli_tool.call_args.args[1] == expected_command
 
+    # `bkr` commands are bounded by the `cli.command.timeout.patterns` budget instead of an explicit deadline.
+    assert mock_run_cli_tool.call_args.kwargs.get('deadline') is None
+
 
 @pytest.mark.usefixtures('_schema_initialized_actual')
 def test_guest_watchdog_extend_reservation_deadline(
@@ -1280,8 +1283,8 @@ def test_guest_watchdog_extend_reservation_deadline(
     """
     The reservation-extension command, e.g. `extendtesttime.sh`, talks to the Beaker API from the guest -
     during a Beaker outage, when the guest itself is fine, the command may block the watchdog task until
-    the generic SSH budget runs out. The watchdog must bound it with the `beaker.command-timeout.termination`
-    deadline, the same one the `bkr` commands get.
+    the generic SSH budget runs out. The watchdog must bound it with the
+    `beaker.reservation.extension.command-timeout` deadline.
     """
 
     environment = tft.artemis.environment.Environment(
@@ -1319,7 +1322,7 @@ def test_guest_watchdog_extend_reservation_deadline(
 
     assert r_state.is_ok
 
-    r_timeout = tft.artemis.drivers.beaker.KNOB_BKR_COMMAND_TERMINATION_TIMEOUT.get_value(entityname='beaker')
+    r_timeout = tft.artemis.drivers.beaker.KNOB_RESERVATION_EXTENSION_COMMAND_TIMEOUT.get_value(entityname='beaker')
 
     assert r_timeout.is_ok
 
