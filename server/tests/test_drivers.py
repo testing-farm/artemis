@@ -267,6 +267,7 @@ def _run_cli_tool_captured_command(
     logger: gluetool.log.ContextAdapter,
     mockpatch: MockPatcher,
     command: list[str],
+    poolname: Optional[str] = None,
 ) -> list[str]:
     """
     Run ``run_cli_tool`` with the given command, mocking the actual execution, and return the command
@@ -280,7 +281,7 @@ def _run_cli_tool_captured_command(
         cmd=[], stdout='', stderr='', exit_code=0, kwargs={}
     )
 
-    r_output = tft.artemis.drivers.run_cli_tool(logger, command)
+    r_output = tft.artemis.drivers.run_cli_tool(logger, command, poolname=poolname)
 
     assert r_output.is_ok
 
@@ -352,3 +353,69 @@ def test_run_cli_tool_default_timeout_patterns(
     ]
     assert wrapped_command[7] == str(timeout)
     assert wrapped_command[8:] == command
+
+
+def test_run_cli_tool_pool_overrides(
+    logger: gluetool.log.ContextAdapter,
+    mockpatch: MockPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A pool may give its commands a budget different from the global one via `cli.command.timeout.overrides`:
+    the pool's patterns are checked before the global ones, and commands matching none of them fall back
+    to the global patterns - the global catch-all budget remains in effect.
+    """
+
+    # Dashes in the pool name are replaced by underscores in the environment variable name.
+    monkeypatch.setenv('ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES_dummy_pool', '666:aws .*')
+
+    # The pool's own budget applies to commands matching the pool's patterns.
+    wrapped_command = _run_cli_tool_captured_command(
+        logger, mockpatch, ['aws', 'ec2', 'describe-instances'], poolname='dummy-pool'
+    )
+
+    assert wrapped_command[7] == '666'
+
+    # Commands matching none of the pool's patterns fall back to the global patterns.
+    wrapped_command = _run_cli_tool_captured_command(
+        logger, mockpatch, ['az', 'vm', 'show', '-d', '--ids', 'dummy-instance'], poolname='dummy-pool'
+    )
+
+    assert wrapped_command[7] == '300'
+
+    # Other pools are not affected by the overrides.
+    wrapped_command = _run_cli_tool_captured_command(
+        logger, mockpatch, ['aws', 'ec2', 'describe-instances'], poolname='some-other-pool'
+    )
+
+    assert wrapped_command[7] == '300'
+
+
+def test_run_cli_tool_pool_overrides_zero_and_invalid_entries(
+    logger: gluetool.log.ContextAdapter,
+    mockpatch: MockPatcher,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Entries with zero or negative timeout are ignored, and so are entries that cannot be compiled -
+    matching falls through to the next entry, and then to the global patterns. A broken pool-specific
+    list must not disable the timeouts, nor leave commands unbounded.
+    """
+
+    monkeypatch.setenv(
+        'ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES_dummy_pool', '666:aws .*;0:ssh .*;broken-entry;(pattern-without-timeout'
+    )
+
+    # The valid entry still applies.
+    wrapped_command = _run_cli_tool_captured_command(
+        logger, mockpatch, ['aws', 'ec2', 'describe-instances'], poolname='dummy-pool'
+    )
+
+    assert wrapped_command[7] == '666'
+
+    # The ignored `ssh` entry falls through to the global patterns: the generic budget applies.
+    wrapped_command = _run_cli_tool_captured_command(
+        logger, mockpatch, ['ssh', 'dummy-user@dummy-host', 'true'], poolname='dummy-pool'
+    )
+
+    assert wrapped_command[7] == '3600'

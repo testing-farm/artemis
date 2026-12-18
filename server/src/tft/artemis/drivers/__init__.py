@@ -368,6 +368,27 @@ KNOB_CLI_COMMAND_TIMEOUT_KILL_DELAY: Knob[int] = Knob(
     default=10,
 )
 
+KNOB_CLI_COMMAND_TIMEOUT_OVERRIDES: Knob[str] = Knob(
+    'cli.command.timeout.overrides',
+    """
+    Per-pool timeout and command patterns: "<timeout1>:<pattern1>;<timeout2>:<pattern2>;...". Patterns are
+    matched against the beginning of the complete command, and the timeout of the first matching pattern
+    is used. The list is checked before `cli.command.timeout.patterns`, which still applies to commands
+    matching none of these patterns - the global catch-all budget therefore remains in effect for them,
+    and a command can never end up without a deadline.
+
+    Set per pool via `ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES_<poolname>` (dashes in the pool name are
+    replaced by underscores), giving the pool's commands a budget different from the global one, e.g.
+    a larger budget for a pool with a chronically slow backend. An entry with timeout of zero or less
+    is ignored, and matching falls through to the global patterns.
+    """,
+    has_db=False,
+    per_entity=True,
+    envvar='ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES',
+    cast_from_str=str,
+    default='',
+)
+
 KNOB_LOGGING_SLOW_CLI_COMMANDS: Knob[bool] = Knob(
     'logging.cli.slow-commands',
     """
@@ -608,6 +629,86 @@ except Exception as exc:
     ).handle(LOGGER.get())
 
     sys.exit(1)
+
+
+@functools.lru_cache(maxsize=64)
+def _compile_command_timeout_overrides(raw_overrides: str) -> list[tuple[Pattern[str], int]]:
+    """
+    Compile the raw ``<timeout>:<pattern>;...`` string of per-pool command timeout overrides into a list
+    of compiled patterns and their timeouts.
+
+    Invalid entries - unparsable timeouts or patterns - are reported and skipped: a single broken entry
+    must not disable the timeouts of the whole pool. Entries with timeout of zero or less are ignored as
+    well - matching then falls through to the global patterns.
+
+    The outcome is cached: the number of distinct raw strings is small, and the list is resolved for
+    every single CLI command the drivers run.
+
+    :param raw_overrides: the raw patterns, as given by the ``cli.command.timeout.overrides`` knob.
+    :returns: the compiled patterns and their timeouts.
+    """
+
+    compiled: list[tuple[Pattern[str], int]] = []
+
+    for raw_entry in raw_overrides.split(';'):
+        raw_entry = raw_entry.strip()
+
+        if not raw_entry:
+            continue
+
+        raw_timeout, _, raw_pattern = raw_entry.partition(':')
+
+        try:
+            timeout = int(raw_timeout)
+            pattern = re.compile(raw_pattern)
+
+        except (ValueError, re.error) as exc:
+            Failure.from_exc('ignoring invalid command timeout pattern', exc, pattern=raw_entry).handle(
+                LOGGER.get(), label='failed to compile a command timeout pattern'
+            )
+
+            continue
+
+        if timeout <= 0:
+            continue
+
+        compiled.append((pattern, timeout))
+
+    return compiled
+
+
+def get_command_timeout_patterns(
+    logger: gluetool.log.ContextAdapter, poolname: Optional[str]
+) -> list[tuple[Pattern[str], int]]:
+    """
+    Resolve the list of timeout patterns a CLI command run by the given pool should be matched against.
+
+    A pool may define its own list of timeout overrides, resolved from the per-pool
+    ``cli.command.timeout.overrides`` knob - such patterns are checked before the global ones. Commands
+    matching none of them fall back to the global ``cli.command.timeout.patterns`` list, whose catch-all
+    entry makes sure every command is bounded even when the pool's list is incomplete.
+
+    :param logger: logger to use for logging.
+    :param poolname: name of the pool the command is run for.
+    :returns: the timeout patterns to match the command against, in order.
+    """
+
+    if poolname is None:
+        return CLI_TIMEOUT_PATTERNS
+
+    r_overrides = KNOB_CLI_COMMAND_TIMEOUT_OVERRIDES.get_value(entityname=poolname)
+
+    if r_overrides.is_error:
+        r_overrides.unwrap_error().log(logger.warning, label='failed to resolve command timeout overrides')
+
+        return CLI_TIMEOUT_PATTERNS
+
+    raw_overrides = r_overrides.unwrap()
+
+    if raw_overrides is None or not raw_overrides.strip():
+        return CLI_TIMEOUT_PATTERNS
+
+    return _compile_command_timeout_overrides(raw_overrides) + CLI_TIMEOUT_PATTERNS
 
 
 if hasattr(shlex, 'join'):
@@ -3488,7 +3589,7 @@ def run_cli_tool(
         actual_timeout = int(deadline.total_seconds())
 
     else:
-        for pattern, timeout in CLI_TIMEOUT_PATTERNS:
+        for pattern, timeout in get_command_timeout_patterns(logger, poolname):
             if pattern.match(joined_command) is not None:
                 actual_timeout = timeout
                 break

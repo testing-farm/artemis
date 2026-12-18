@@ -976,6 +976,31 @@ for full list of connection parameters that can be specified via URL.
 
 5+|How long to wait before sending SIGKILL to commands that did not finish after running out of time.
 
+|`cli.command.timeout.overrides`
+|`str`
+|`ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES`
+|``
+|no
+
+
+|`cli.command.timeout.overrides:$entityname`
+|
+|`ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES_$entityname`
+|
+|
+
+
+5+|Per-pool timeout and command patterns: "<timeout1>:<pattern1>;<timeout2>:<pattern2>;...". Patterns are
+matched against the beginning of the complete command, and the timeout of the first matching pattern
+is used. The list is checked before `cli.command.timeout.patterns`, which still applies to commands
+matching none of these patterns - the global catch-all budget therefore remains in effect for them,
+and a command can never end up without a deadline.
+
+Set per pool via `ARTEMIS_CLI_COMMAND_TIMEOUT_OVERRIDES_<poolname>` (dashes in the pool name are
+replaced by underscores), giving the pool's commands a budget different from the global one, e.g.
+a larger budget for a pool with a chronically slow backend. An entry with timeout of zero or less
+is ignored, and matching falls through to the global patterns.
+
 |`cli.command.timeout.patterns`
 |`str`
 |`ARTEMIS_CLI_COMMAND_TIMEOUT_PATTERNS`
