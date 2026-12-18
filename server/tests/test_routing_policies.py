@@ -880,8 +880,8 @@ def test_policy_pool_health(mock_inputs: MockInputs, mockpatch: MockPatcher) -> 
         }[poolname]
     )
 
-    mock_acquire_probe = mockpatch(PoolHealth, 'acquire_probe')
-    mock_acquire_probe.return_value = Ok(True)
+    mock_get_probe = mockpatch(PoolHealth, 'get_probe')
+    mock_get_probe.return_value = Ok(None)
 
     r_ruling = tft.artemis.routing_policies.policy_pool_health(
         mock_logger, mock_session, mock_pools, mock_guest_request
@@ -894,9 +894,30 @@ def test_policy_pool_health(mock_inputs: MockInputs, mockpatch: MockPatcher) -> 
     assert by_poolname['dummy-pool'].allowed is False
     assert by_poolname['not-so-dummy-pool'].allowed is True
 
-    # A half-open pool is probed: the one guest request that acquired the probe is allowed to try.
+    # A half-open pool with no probe in flight is allowed: the guest request may become the probe once
+    # it is dispatched to the pool.
     assert by_poolname['another-cool-pool'].allowed is True
-    mock_acquire_probe.assert_called_once_with('another-cool-pool', mock_guest_request.guestname)
+    mock_get_probe.assert_called_once_with('another-cool-pool')
+
+
+def test_policy_pool_health_own_probe(mock_inputs: MockInputs, mockpatch: MockPatcher) -> None:
+    mock_logger, mock_session, _, mock_pools, mock_guest_request = mock_inputs
+
+    mock_get_state = mockpatch(PoolHealth, 'get_state')
+    mock_get_state.return_value = Ok(PoolHealthState.HALF_OPEN)
+
+    mock_get_probe = mockpatch(PoolHealth, 'get_probe')
+    mock_get_probe.return_value = Ok(mock_guest_request.guestname)
+
+    r_ruling = tft.artemis.routing_policies.policy_pool_health(
+        mock_logger, mock_session, mock_pools, mock_guest_request
+    )
+
+    assert r_ruling.is_ok
+
+    # The guest request already is the probe, e.g. it was rescheduled.
+    for ruling in r_ruling.unwrap().pools:
+        assert ruling.allowed is True
 
 
 def test_policy_pool_health_busy_probe(mock_inputs: MockInputs, mockpatch: MockPatcher) -> None:
@@ -905,8 +926,8 @@ def test_policy_pool_health_busy_probe(mock_inputs: MockInputs, mockpatch: MockP
     mock_get_state = mockpatch(PoolHealth, 'get_state')
     mock_get_state.return_value = Ok(PoolHealthState.HALF_OPEN)
 
-    mock_acquire_probe = mockpatch(PoolHealth, 'acquire_probe')
-    mock_acquire_probe.return_value = Ok(False)
+    mock_get_probe = mockpatch(PoolHealth, 'get_probe')
+    mock_get_probe.return_value = Ok('another-guest')
 
     r_ruling = tft.artemis.routing_policies.policy_pool_health(
         mock_logger, mock_session, mock_pools, mock_guest_request
@@ -917,6 +938,26 @@ def test_policy_pool_health_busy_probe(mock_inputs: MockInputs, mockpatch: MockP
     # A probe is already in flight, other guest requests must wait for its outcome.
     for ruling in r_ruling.unwrap().pools:
         assert ruling.allowed is False
+
+
+def test_policy_pool_health_broken_probe(mock_inputs: MockInputs, mockpatch: MockPatcher) -> None:
+    mock_logger, mock_session, _, mock_pools, mock_guest_request = mock_inputs
+
+    mock_get_state = mockpatch(PoolHealth, 'get_state')
+    mock_get_state.return_value = Ok(PoolHealthState.HALF_OPEN)
+
+    mock_get_probe = mockpatch(PoolHealth, 'get_probe')
+    mock_get_probe.return_value = Error(tft.artemis.Failure('failed to resolve pool health probe'))
+
+    r_ruling = tft.artemis.routing_policies.policy_pool_health(
+        mock_logger, mock_session, mock_pools, mock_guest_request
+    )
+
+    assert r_ruling.is_ok
+
+    # A broken circuit breaker must not make pools unroutable.
+    for ruling in r_ruling.unwrap().pools:
+        assert ruling.allowed is True
 
 
 def test_policy_pool_health_broken_tracker(mock_inputs: MockInputs, mockpatch: MockPatcher) -> None:

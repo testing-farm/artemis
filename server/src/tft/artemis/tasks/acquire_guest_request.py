@@ -61,7 +61,7 @@ class Workspace(_Workspace):
                 result = self.pool.acquire_guest(self.logger, self.session, transaction, self.gr)
 
                 if result.is_error:
-                    record_pool_failure(self.logger, self.gr.poolname, 'acquire-guest')
+                    record_pool_failure(self.logger, self.gr.poolname, self.gr.guestname, 'acquire-guest')
 
                     return self._error(transaction, result, 'failed to provision')
 
@@ -69,12 +69,12 @@ class Workspace(_Workspace):
 
                 # not returning here - pool was able to recover and proceed
                 for failure in provisioning_progress.pool_failures:
-                    record_pool_failure(self.logger, self.gr.poolname, 'pool-failure')
+                    record_pool_failure(self.logger, self.gr.poolname, self.gr.guestname, 'pool-failure')
 
                     self._fail(transaction, failure, 'pool encountered failure during acquisition', no_effect=True)
 
-                if not provisioning_progress.pool_failures:
-                    record_pool_success(self.logger, self.gr.poolname)
+                if provisioning_progress.state == ProvisioningState.COMPLETE:
+                    record_pool_success(self.logger, self.gr.poolname, self.gr.guestname)
 
                 # We have a guest, we can move the guest record to the next state. The guest may be unfinished,
                 # in that case we should schedule a task for driver's update_guest method. Otherwise, we must

@@ -72,11 +72,12 @@ POLICIES = [
     policy_timeout_reached,
     policy_one_shot_only,
     policy_pool_enabled,
-    # Keep the pool health policy before `policy_can_acquire`: there is no point in asking a broken pool
-    # whether it can acquire a guest request.
-    policy_pool_health,
     policy_use_only_when_addressed,
     policy_match_pool_name,
+    # Keep the pool health policy before `policy_can_acquire`: there is no point in asking a broken pool
+    # whether it can acquire a guest request. Keep it after the addressing policies, so that a guest request
+    # explicitly addressing a half-open pool may serve as its probe.
+    policy_pool_health,
     policy_can_acquire,
     policy_supports_architecture,
     policy_supports_guest_logs,

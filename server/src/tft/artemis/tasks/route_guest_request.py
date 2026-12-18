@@ -18,6 +18,7 @@ import sqlalchemy.orm.session
 from .. import metrics
 from ..db import DB
 from ..guest import GuestState
+from ..pool_health import PoolHealth
 from ..routing_policies import PolicyReturnType
 from . import (
     _ROOT_LOGGER,
@@ -85,6 +86,16 @@ class Workspace(_Workspace):
             # At this point, all pools are equally worthy: we may very well use the first one.
             current_poolname = self.gr.poolname
             new_poolname = ruling.allowed_rulings[0].pool.poolname
+
+            # When the chosen pool is half-open, this request becomes its probe - unless another request was
+            # faster, then try again later. A broken circuit breaker must not block the dispatch.
+            r_probe = PoolHealth.claim_probe(new_poolname, self.guestname)
+
+            if r_probe.is_error:
+                r_probe.unwrap_error().log(self.logger.warning, label='failed to claim pool health probe')
+
+            elif r_probe.unwrap() is not True:
+                return self._reschedule(transaction)
 
             self.update_guest_state_and_request_task(
                 transaction,

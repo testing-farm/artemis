@@ -820,11 +820,21 @@ def policy_pool_health(
             continue
 
         # The breaker is half-open: allow a single guest request - the probe - to find out whether the pool
-        # recovered, while all other requests keep being routed elsewhere.
-        r_probe = PoolHealth.acquire_probe(pool.poolname, guest_request.guestname)
+        # recovered, while all other requests keep being routed elsewhere. The probe is claimed only when
+        # the guest request is dispatched to the pool, because later policies may still rule the pool out.
+        r_probe = PoolHealth.get_probe(pool.poolname)
 
-        if r_probe.is_ok and r_probe.unwrap() is True:
-            rulings.append(PoolPolicyRuling(pool=pool, allowed=True, note='probing pool health circuit breaker'))
+        if r_probe.is_error:
+            r_probe.unwrap_error().log(logger.warning, label='failed to resolve pool health probe')
+
+            rulings.append(PoolPolicyRuling(pool=pool, allowed=True, note='failed to resolve pool health probe'))
+
+            continue
+
+        probe = r_probe.unwrap()
+
+        if probe is None or probe == guest_request.guestname:
+            rulings.append(PoolPolicyRuling(pool=pool, allowed=True, note='pool health circuit breaker is half-open'))
 
             continue
 

@@ -1722,7 +1722,7 @@ through. Every failed probe doubles the cooldown, up to `route.pool.health.coold
 
 
 5+|How long, in seconds, to wait for the outcome of a probe guest request before allowing another one.
-This is a safety net - the probe lock is released as soon as the pool reports a success or a failure.
+This is a safety net - the probe lock is released as soon as the probe succeeds or fails.
 Set to zero or less to not limit the number of probes at all.
 
 |`route.pool.health.threshold`

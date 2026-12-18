@@ -74,7 +74,7 @@ class Workspace(_Workspace):
                 r_progress = self.pool.update_guest(self.logger, self.session, self.gr)
 
                 if r_progress.is_error:
-                    record_pool_failure(self.logger, self.gr.poolname, 'update-guest')
+                    record_pool_failure(self.logger, self.gr.poolname, self.gr.guestname, 'update-guest')
 
                     return self._error(transaction, r_progress, 'failed to update guest')
 
@@ -104,12 +104,12 @@ class Workspace(_Workspace):
 
             # not returning here - pool was able to recover and proceed
             for failure in provisioning_progress.pool_failures:
-                record_pool_failure(self.logger, self.gr.poolname, 'pool-failure')
+                record_pool_failure(self.logger, self.gr.poolname, self.gr.guestname, 'pool-failure')
 
                 self._fail(transaction, failure, 'pool encountered failure during update', no_effect=True)
 
-            if self.is_pool_enabled and not provisioning_progress.pool_failures:
-                record_pool_success(self.logger, self.gr.poolname)
+            if self.is_pool_enabled and provisioning_progress.state == ProvisioningState.COMPLETE:
+                record_pool_success(self.logger, self.gr.poolname, self.gr.guestname)
 
             if provisioning_progress.state == ProvisioningState.PENDING:
                 self._progress(transaction, 'pending')
