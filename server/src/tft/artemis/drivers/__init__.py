@@ -3522,7 +3522,7 @@ def run_cli_tool(
         if (
             KNOB_LOGGING_SLOW_CLI_COMMANDS.value
             and SLOW_CLI_COMMAND_PATTERN.match(joined_command)
-            and command_time < KNOB_LOGGING_SLOW_CLI_COMMAND_THRESHOLD.value
+            and command_time >= KNOB_LOGGING_SLOW_CLI_COMMAND_THRESHOLD.value
         ):
             _log()
             return
