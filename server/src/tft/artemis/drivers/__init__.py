@@ -28,6 +28,7 @@ from typing import (
     Optional,
     Protocol,
     Self,
+    TypeAlias,
     TypeVar,
     Union,
     cast,
@@ -265,13 +266,10 @@ ConfigImageSpecType = TypedDict(
 )
 
 
-ConfigImageFilter = TypedDict(
-    'ConfigImageFilter',
+BaseConfigImageFilter = TypedDict(
+    'BaseConfigImageFilter',
     {
         'name-regex': str,
-        'arch-regex': str,
-        'max-age': int,
-        'creation-date-regex': str,
     },
     total=False,
 )
@@ -1561,6 +1559,17 @@ class GuestLogUpdateProgress:
 # Mapping guest requests to images
 #
 PoolImageInfoT = TypeVar('PoolImageInfoT', bound='PoolImageInfo')
+
+#: Represents a type of backend image representation. It may be a data type based on JSON CLI output, or classes
+#: provided by 3rd party backend library, but in every case its structure is not defined by Artemis.
+#:
+#: Backend counterpart of our :py:class:`tft.artemis.drivers.PoolImageInfo`.
+BackendImageT = TypeVar('BackendImageT')
+
+#: Represents a type describing image filter configuration mapping the driver supports.
+ConfigImageFilterT = TypeVar('ConfigImageFilterT', bound=BaseConfigImageFilter)
+
+
 ImageInfoMapperResultType = Result[list[T], Failure]
 
 
@@ -1606,12 +1615,28 @@ def render_tags(
 InstanceT = TypeVar('InstanceT', bound='Instance', covariant=True)  # noqa: PLC0105
 
 
-class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
+#: A type representing any driver, with no specification of its components.
+AnyPoolDriver: TypeAlias = 'PoolDriver[Any, Any, Any, Any, Any]'
+
+#: A type representing any flavor-based driver, with no specification of its components.
+AnyFlavorBasedPoolDriver: TypeAlias = 'FlavorBasedPoolDriver[Any, Any, Any, Any, Any, Any, Any]'
+
+
+class PoolDriver(
+    gluetool.log.LoggerMixin,
+    Generic[
+        ErrorCausesT,
+        InstanceT,
+        PoolImageInfoT,
+        BackendImageT,
+        ConfigImageFilterT,
+    ],
+):
     drivername: str
 
     _image_map_hook_name: str
 
-    image_info_class: type[PoolImageInfo] = PoolImageInfo
+    image_info_class: type[PoolImageInfoT] = PoolImageInfo  # type: ignore[assignment]
     pool_data_class: type[PoolData] = PoolData
 
     error_cause_extractor: ErrorCauseExtractor[ErrorCausesT]
@@ -1635,12 +1660,12 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
 
         self.image_info_cache_key = self.POOL_IMAGE_INFO_CACHE_KEY.format(self.poolname)  # noqa: FS002
 
-    _drivers_registry: ClassVar[dict[str, type['PoolDriver[Any, Any]']]] = {}
+    _drivers_registry: ClassVar[dict[str, type[AnyPoolDriver]]] = {}
 
     @staticmethod
     def _instantiate(
         logger: gluetool.log.ContextAdapter, driver_name: str, poolname: str, pool_config: dict[str, Any]
-    ) -> Result['PoolDriver[Any, Any]', Failure]:
+    ) -> Result['AnyPoolDriver', Failure]:
         pool_driver_class = PoolDriver._drivers_registry.get(driver_name)
 
         if pool_driver_class is None:
@@ -1659,7 +1684,7 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
     @staticmethod
     def load_or_none(
         logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, poolname: str
-    ) -> Result[Optional['PoolDriver[Any, Any]'], Failure]:
+    ) -> Result[Optional['AnyPoolDriver'], Failure]:
         r_pool_record = SafeQuery.from_session(session, Pool).filter(Pool.poolname == poolname).one_or_none()
 
         if r_pool_record.is_error:
@@ -1681,7 +1706,7 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
     @staticmethod
     def load(
         logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, poolname: str
-    ) -> Result['PoolDriver[Any, Any]', Failure]:
+    ) -> Result['AnyPoolDriver', Failure]:
         r_pool = PoolDriver.load_or_none(logger, session, poolname)
 
         if r_pool.is_error:
@@ -1697,13 +1722,13 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
     @staticmethod
     def load_all(
         logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, *, enabled_only: bool = True
-    ) -> Result[list['PoolDriver[Any, Any]'], Failure]:
+    ) -> Result[list['AnyPoolDriver'], Failure]:
         r_pools = SafeQuery.from_session(session, Pool).all()
 
         if r_pools.is_error:
             return Error(r_pools.unwrap_error())
 
-        pools: list[PoolDriver[Any, Any]] = []
+        pools: list[AnyPoolDriver] = []
 
         for pool_record in r_pools.unwrap():
             r_pool = PoolDriver._instantiate(logger, pool_record.driver, pool_record.poolname, pool_record.parameters)
@@ -1753,7 +1778,7 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
 
     def image_name_to_image_info(
         self, logger: gluetool.log.ContextAdapter, imagename: str
-    ) -> Result[PoolImageInfo, Failure]:
+    ) -> Result[PoolImageInfoT, Failure]:
         """
         Retrieve image info container for a given image name.
         """
@@ -1929,15 +1954,134 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def list_images(
-        self, logger: gluetool.log.ContextAdapter, filters: Optional[ConfigImageFilter] = None
-    ) -> Result[list[PoolImageInfo], Failure]:
+    def _query_backend_images(
+        self, logger: gluetool.log.ContextAdapter, filters: Optional[ConfigImageFilterT] = None
+    ) -> _Result[list[BackendImageT], Failure]:
         """
-        This method will issue a cloud guest list command and return a list of pool image info objects for this
-        particular cloud.
-        Filters argument contains optional filtering options to be applied on the cloud side.
+        Fetch image info from the backed infrastructure.
+
+        :param filters: optional filtering options to be applied on the cloud side.
+        :returns: list of raw flavor info descriptions.
         """
+
         raise NotImplementedError
+
+    @final
+    def _construct_pool_image_infos(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        fetch: Callable[
+            [gluetool.log.ContextAdapter, Optional[ConfigImageFilterT]], _Result[list[BackendImageT], Failure]
+        ],
+        constructor: Callable[[gluetool.log.ContextAdapter, BackendImageT], Iterator[Result[PoolImageInfoT, Failure]]],
+    ) -> Result[list[PoolImageInfoT], Failure]:
+        """
+        A helper implementation for constructing image info.
+
+        :param logger: logger to use for logging.
+        :param fetch: a callable that returns a list of raw image information, one entry per
+            image. The actual type of each raw image entry is not important for this helper, it
+            must match input type expected ``constructor``.
+        :param constructor: a callable that yields actual :py:class:`PoolImageInfo` instances, one for each
+            image constructed from a given raw image.
+        """
+
+        def __construct_pool_image_infos(
+            filters: Optional[ConfigImageFilterT] = None,
+        ) -> Result[list[PoolImageInfoT], Failure]:
+            def _process_regex_filter(filters: ConfigImageFilterT, filter_name: str) -> Optional[re.Pattern[Any]]:
+                if filter_name not in filters:
+                    return None
+
+                # ignore[literal-required]: we claim that `ConfigImageFilterT` is a typed dict, but type checkers then
+                # allow literal keys only.
+                return re.compile(filters[filter_name])  # type: ignore[literal-required]
+
+            filters = filters or cast(BaseConfigImageFilter, {})  # type: ignore[assignment]
+            assert filters is not None  # narrow type
+
+            # Here will be all possible post cloud image list fetch filters
+            max_age: Optional[int] = cast(Optional[int], filters.get('max-age'))
+
+            name_pattern: Optional[re.Pattern[str]]
+            arch_pattern: Optional[re.Pattern[str]]
+            creation_date_pattern: Optional[re.Pattern[str]]
+
+            try:
+                name_pattern = _process_regex_filter(filters, 'name-regex')
+                arch_pattern = _process_regex_filter(filters, 'arch-regex')
+                creation_date_pattern = _process_regex_filter(filters, 'creation-date-regex')
+
+            except re.error as exc:
+                return Error(Failure.from_exc('failed to compile regex', exc))
+
+            r_raw_images = fetch(logger, filters)
+
+            if not is_successful(r_raw_images):
+                return Error(r_raw_images.failure())
+
+            images: list[PoolImageInfoT] = []
+
+            for raw_image in r_raw_images.unwrap():
+                try:
+                    for r_image in constructor(logger, raw_image):
+                        if r_image.is_error:
+                            return Error(
+                                Failure.from_failure(
+                                    'failed to extract image info', r_image.unwrap_error(), raw_image=raw_image
+                                )
+                            )
+
+                        image = r_image.unwrap()
+
+                        if name_pattern and not name_pattern.match(image.name):
+                            continue
+
+                        if arch_pattern and image.arch and not arch_pattern.match(image.arch):
+                            continue
+
+                        # NOTE(ivasilev) If some images have no creation date specified (for ex. cloud provides no
+                        # information, like is the case of azure or openstack) they will be selected regardless of
+                        # max-age / creation-date filters.
+                        if (
+                            creation_date_pattern is not None
+                            and image.created_at
+                            and not creation_date_pattern.match(image.created_at.strftime(self.datetime_format))
+                        ):
+                            continue
+
+                        if max_age is not None and image.age.total_seconds() > max_age:
+                            continue
+
+                        # If reached that point -> image passed with flying colours, let's cache it
+                        images.append(image)
+
+                except Exception as exc:
+                    return Error(Failure.from_exc('failed to extract image info', exc, raw_image=raw_image))
+
+            return Ok(images)
+
+        images: list[PoolImageInfoT] = []
+        image_filters = cast(list[ConfigImageFilterT], self.pool_config.get('image-filters', []))
+
+        if image_filters:
+            for filters in image_filters:
+                r_images = __construct_pool_image_infos(filters=filters)
+
+                if r_images.is_error:
+                    return r_images
+
+                images += r_images.unwrap()
+
+        else:
+            r_images = __construct_pool_image_infos()
+
+            if r_images.is_error:
+                return r_images
+
+            images += r_images.unwrap()
+
+        return Ok(images)
 
     def can_acquire(
         self, logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, guest_request: GuestRequest
@@ -2008,7 +2152,7 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
         transaction: Transaction,
         guest_request: GuestRequest,
         flavor: Optional[Flavor] = None,
-        image: Optional[PoolImageInfo] = None,
+        image: Optional[PoolImageInfoT] = None,
     ) -> Result[None, Failure]:
         details: Any = {}
         scrubbed_details: Any = {}
@@ -2471,92 +2615,17 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
 
         return Ok(None)
 
-    def fetch_pool_image_info(self) -> Result[list[PoolImageInfo], Failure]:
+    @abc.abstractmethod
+    def fetch_pool_image_info(self) -> Result[list[PoolImageInfoT], Failure]:
         """
-        Responsible for fetching the most up-to-date image info..
+        Responsible for fetching the most up-to-date image info.
 
         This is the only method common driver needs to reimplement. The default
         implementation yields "no images" default as it has no actual pool to query.
         The real driver would probably to query its pool's API, and retrieve actual data.
         """
 
-        def _fetch_images(filters: Optional[ConfigImageFilter] = None) -> Result[list[PoolImageInfo], Failure]:
-            name_pattern: Optional[re.Pattern[str]] = None
-            arch_pattern: Optional[re.Pattern[str]] = None
-            creation_date_pattern: Optional[re.Pattern[str]] = None
-            max_age: Optional[int] = None
-
-            filters = filters or {}
-
-            def _process_regex_filter(filter_name: str, filters: ConfigImageFilter) -> Optional[re.Pattern[Any]]:
-                if filter_name not in filters:
-                    return None
-                return re.compile(filters[filter_name])  # type: ignore[literal-required]
-
-            # Here will be all possible post cloud image list fetch filters
-            max_age = filters.get('max-age')
-            try:
-                name_pattern = _process_regex_filter('name-regex', filters)
-                arch_pattern = _process_regex_filter('arch-regex', filters)
-                creation_date_pattern = _process_regex_filter('creation-date-regex', filters)
-            except re.error as exc:
-                return Error(Failure.from_exc('failed to compile regex', exc))
-
-            images: list[PoolImageInfo] = []
-
-            r_images_list = self.list_images(self.logger, filters)
-            if r_images_list.is_error:
-                return Error(Failure.from_failure('Could not list images', r_images_list.unwrap_error()))
-
-            for image in r_images_list.unwrap():
-                if name_pattern and not name_pattern.match(image.name):
-                    continue
-
-                if arch_pattern and image.arch and not arch_pattern.match(image.arch):
-                    continue
-
-                # NOTE(ivasilev) If some images have no creation date specified (for ex. cloud provides no information,
-                # like is the case of azure or openstack) they will be selected regardless of max-age / creation-date
-                # filters
-                if (
-                    creation_date_pattern is not None
-                    and image.created_at
-                    and not creation_date_pattern.match(image.created_at.strftime(self.datetime_format))
-                ):
-                    continue
-
-                if max_age is not None and image.age.total_seconds() > max_age:
-                    continue
-
-                # If reached that point -> image passed with flying colours, let's cache it
-                images.append(image)
-
-            log_dict_yaml(self.logger.debug, 'image filters', filters)
-            log_dict_yaml(self.logger.debug, 'found images', [image.name for image in images])
-
-            return Ok(images)
-
-        images: list[PoolImageInfo] = []
-        image_filters = cast(list[ConfigImageFilter], self.pool_config.get('image-filters', []))
-
-        if image_filters:
-            for filters in image_filters:
-                r_images = _fetch_images(filters)
-
-                if r_images.is_error:
-                    return r_images
-
-                images += r_images.unwrap()
-
-        else:
-            r_images = _fetch_images()
-
-            if r_images.is_error:
-                return r_images
-
-            images += r_images.unwrap()
-
-        return Ok(images)
+        raise NotImplementedError
 
     @rewrap_to_gluetool
     def generate_post_install_script(self, guest_request: GuestRequest) -> _Result[str, Failure]:
@@ -2585,7 +2654,7 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
         )
 
     def _patch_pool_image_info_from_config(
-        self, logger: gluetool.log.ContextAdapter, images: dict[str, PoolImageInfo]
+        self, logger: gluetool.log.ContextAdapter, images: dict[str, PoolImageInfoT]
     ) -> Result[None, Failure]:
         """
         "Patch" existing images as specified by configuration. Some information may not be available via API,
@@ -2637,8 +2706,8 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
         return Ok(None)
 
     def _update_pool_image_info_from_config(
-        self, logger: gluetool.log.ContextAdapter, images: list[PoolImageInfo]
-    ) -> Result[list[PoolImageInfo], Failure]:
+        self, logger: gluetool.log.ContextAdapter, images: list[PoolImageInfoT]
+    ) -> Result[list[PoolImageInfoT], Failure]:
         """
         "Fetch" image infos from the driver configuration. This includes both custom image and patch information.
 
@@ -2694,14 +2763,14 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
 
         return Ok(None)
 
-    def get_cached_pool_image_info(self, imagename: str) -> Result[Optional[PoolImageInfo], Failure]:
+    def get_cached_pool_image_info(self, imagename: str) -> Result[Optional[PoolImageInfoT], Failure]:
         """
         Retrieve pool image info for an image of a given name.
         """
 
         return get_cached_mapping_item(CACHE.get(), self.image_info_cache_key, imagename, self.image_info_class)
 
-    def get_cached_pool_image_infos(self) -> Result[list[PoolImageInfo], Failure]:
+    def get_cached_pool_image_infos(self) -> Result[list[PoolImageInfoT], Failure]:
         """
         Retrieve pool image info for all known images.
         """
@@ -2730,11 +2799,16 @@ class FlavorBasedPoolDriver(
     PoolDriver[
         ErrorCausesT,
         InstanceT,
+        PoolImageInfoT,
+        BackendImageT,
+        ConfigImageFilterT,
     ],
     abc.ABC,
     Generic[
         ErrorCausesT,
         PoolImageInfoT,
+        BackendImageT,
+        ConfigImageFilterT,
         FlavorT,
         BackendFlavorT,
         InstanceT,
@@ -3797,7 +3871,7 @@ class CLISessionDir(abc.ABC):
     directory.
     """
 
-    pool: 'PoolDriver[Any, Any]'
+    pool: 'AnyPoolDriver'
     _login_result: Result[None, Failure]
 
     @property
@@ -3868,7 +3942,7 @@ class CLISessionTemporaryDir(CLISessionDir):
     directory that will be created for the purpose of running a specific command and later cleaned up.
     """
 
-    def __init__(self, logger: gluetool.log.ContextAdapter, pool: 'PoolDriver[Any, Any]') -> None:
+    def __init__(self, logger: gluetool.log.ContextAdapter, pool: 'AnyPoolDriver') -> None:
         self.pool = pool
 
         # Create a temporary directory to serve as cli config directory.
@@ -3939,7 +4013,7 @@ class CLISessionPermanentDir(CLISessionDir):
     pools and guest requests.
     """
 
-    def __init__(self, logger: gluetool.log.ContextAdapter, pool: 'PoolDriver[Any, Any]') -> None:
+    def __init__(self, logger: gluetool.log.ContextAdapter, pool: 'AnyPoolDriver') -> None:
         self.pool = pool
 
         r_session_dir_path = KNOB_CLI_SESSION_CONFIGURATION_DIR.get_value(entityname=self.pool.poolname)
@@ -4207,7 +4281,7 @@ class ResourceManager(Generic[ResourceT, ResourceCreationRequestT, ResourceCreat
     def __init__(
         self,
         logger: gluetool.log.ContextAdapter,
-        pool: PoolDriver[Any, Any],
+        pool: AnyPoolDriver,
         resource_type: str,
         list_resources: RMListResourcesCallback[ResourceT],
         resource_name: RMResourceNameCallback,

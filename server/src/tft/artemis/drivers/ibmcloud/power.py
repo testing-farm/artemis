@@ -6,7 +6,7 @@ import datetime
 import enum
 import functools
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, Optional, TypeAlias, TypedDict, cast, override
 
 import gluetool.log
@@ -41,6 +41,7 @@ from ...environment import Flavor, FlavorBoot
 from ...knobs import Knob
 from ...metrics import PoolMetrics, PoolNetworkResources, PoolResourcesMetrics, PoolResourcesUsage, ResourceType
 from .. import (
+    BaseConfigImageFilter,
     GuestLogUpdateProgress,
     PoolCapabilities,
     PoolImageSSHInfo,
@@ -89,14 +90,6 @@ KNOB_CONSOLE_URL_EXPIRES: Knob[int] = Knob(
 #: A type of instance description as provided by the output of the CLI ``pi instance get`` command.
 BackendInstance: TypeAlias = dict[str, Any]
 
-ConfigImageFilter = TypedDict(
-    'ConfigImageFilter',
-    {
-        'name-regex': str,
-    },
-    total=False,
-)
-
 
 @dataclasses.dataclass
 class IBMCloudPowerInstance(IBMCloudInstance):
@@ -116,7 +109,7 @@ class IBMCloudPowerInstance(IBMCloudInstance):
         return self.status == 'error'
 
 
-class APIImageType(TypedDict):
+class BackendImage(TypedDict):
     name: str
     href: str
     imageID: str
@@ -195,7 +188,17 @@ def filter_flavors_required_fields_defined(
     )
 
 
-class IBMCloudPowerDriver(IBMCloudDriver[IBMCloudPowerErrorCauses, BackendInstance, IBMCloudPowerInstance, None]):
+class IBMCloudPowerDriver(
+    IBMCloudDriver[
+        IBMCloudPowerErrorCauses,
+        IBMCloudPowerPoolImageInfo,
+        BackendImage,
+        BaseConfigImageFilter,
+        BackendInstance,
+        IBMCloudPowerInstance,
+        None,
+    ]
+):
     drivername = 'ibmcloud-power'
 
     image_info_class = IBMCloudPowerPoolImageInfo
@@ -230,72 +233,60 @@ class IBMCloudPowerDriver(IBMCloudDriver[IBMCloudPowerErrorCauses, BackendInstan
         return _Ok(capabilities)
 
     @override
-    def list_images(
-        self, logger: gluetool.log.ContextAdapter, filters: Optional[ConfigImageFilter] = None
-    ) -> Result[list[PoolImageInfo], Failure]:
-        """
-        This method will issue a cloud guest list command and return a list of pool image info objects for this
-        particular cloud.
-        Filters argument contains optional filtering options to be applied on the cloud side.
-        """
-        raw_images: list[APIImageType] = []
+    def _query_backend_images(
+        self, logger: gluetool.log.ContextAdapter, filters: Optional[BaseConfigImageFilter] = None
+    ) -> _Result[list[BackendImage], Failure]:
         with IBMCloudPowerSession(logger, self) as session:
             r_images_list = session.run(logger, ['pi', 'image', 'list', '--json'], commandname='ibmcloud.pi-image-list')
 
             if r_images_list.is_error:
-                return Error(Failure.from_failure('failed to fetch image information', r_images_list.unwrap_error()))
+                return _Error(Failure.from_failure('failed to fetch image information', r_images_list.unwrap_error()))
 
             images_list = cast(dict[str, Any], r_images_list.unwrap())
 
             if 'images' not in images_list:
-                return Error(Failure('Unexpected cli return, items key is missing', data=images_list))
+                return _Error(Failure('Unexpected cli return, items key is missing', data=images_list))
 
-            raw_images = images_list['images']
+            return _Ok(cast(list[BackendImage], images_list['images']))
 
-        def _from_raw_image(image: APIImageType) -> Result[PoolImageInfo, Failure]:
-            try:
-                arch = image['specifications']['architecture']
-                # NOTE(ivasilev) ppc64 needs special treatment, as IBM had this brilliant idea to put both
-                # ppc64 and ppc64le as `ppc64` and differentiate upon the value of `endianness` field..
-                if arch == 'ppc64':
-                    arch = 'ppc64le' if image['specifications']['endianness'] == 'little-endian' else 'ppc64'
+    @override
+    def fetch_pool_image_info(self) -> Result[list[IBMCloudPowerPoolImageInfo], Failure]:
+        def _constructor(
+            logger: gluetool.log.ContextAdapter, raw_image: BackendImage
+        ) -> Iterator[Result[IBMCloudPowerPoolImageInfo, Failure]]:
+            arch = raw_image['specifications']['architecture']
 
-                created_at = self.timestamp_to_datetime(image['creationDate'])
-                if created_at.is_error:
-                    return Error(
-                        Failure.from_failure(
-                            'Could not parse image create timestamp', created_at.unwrap_error(), image=image['imageID']
-                        )
-                    )
+            # NOTE(ivasilev) ppc64 needs special treatment, as IBM had this brilliant idea to put both
+            # ppc64 and ppc64le as `ppc64` and differentiate upon the value of `endianness` field..
+            if arch == 'ppc64':
+                arch = 'ppc64le' if raw_image['specifications']['endianness'] == 'little-endian' else 'ppc64'
 
-                return Ok(
-                    IBMCloudPowerPoolImageInfo(
-                        href=image['href'],
-                        id=image['imageID'],
-                        name=image['name'],
-                        arch=arch,
-                        boot=FlavorBoot(),
-                        ssh=PoolImageSSHInfo(),
-                        supports_kickstart=False,
-                        compatible=PoolImageCompatible(),
-                        created_at=created_at.unwrap(),
-                    )
-                )
-            except KeyError as exc:
-                return Error(Failure.from_exc('malformed image description', exc, image_info=image))
+            created_at = self.timestamp_to_datetime(raw_image['creationDate'])
 
-        res = []
-        for image_raw in raw_images:
-            r_image = _from_raw_image(image_raw)
-            if r_image.is_error:
-                return Error(
+            if created_at.is_error:
+                yield Error(
                     Failure.from_failure(
-                        'Failed converting image data to a PoolImageInfo object', r_image.unwrap_error()
+                        'Could not parse image create timestamp', created_at.unwrap_error(), image=raw_image['imageID']
                     )
                 )
-            res.append(r_image.unwrap())
 
-        return Ok(res)
+                return
+
+            yield Ok(
+                IBMCloudPowerPoolImageInfo(
+                    href=raw_image['href'],
+                    id=raw_image['imageID'],
+                    name=raw_image['name'],
+                    arch=arch,
+                    boot=FlavorBoot(),
+                    ssh=PoolImageSSHInfo(),
+                    supports_kickstart=False,
+                    compatible=PoolImageCompatible(),
+                    created_at=created_at.unwrap(),
+                )
+            )
+
+        return self._construct_pool_image_infos(self.logger, self._query_backend_images, _constructor)
 
     def fetch_pool_resources_metrics(
         self, logger: gluetool.log.ContextAdapter

@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm.query import Query as _Query
 
     from . import Failure  # noqa: TC004  # Avoid issues with circular imports
-    from .drivers import PoolData, PoolDriver, SerializedPoolData
+    from .drivers import AnyPoolDriver, PoolData, SerializedPoolData
     from .environment import Environment
     from .security_group_rules import SecurityGroupRule, SecurityGroupRules
     from .tasks import Actor, ActorArgumentType
@@ -1061,10 +1061,10 @@ class _PoolDataMapping:
 
         return pool_data_class.unserialize(pool_data)
 
-    def mine_or_none(self, pool: 'PoolDriver[Any, Any]', pool_data_class: type[PoolDataT]) -> Optional[PoolDataT]:
+    def mine_or_none(self, pool: 'AnyPoolDriver', pool_data_class: type[PoolDataT]) -> Optional[PoolDataT]:
         return self.one_or_none(pool.poolname, pool_data_class)
 
-    def mine(self, pool: 'PoolDriver[Any, Any]', pool_data_class: type[PoolDataT]) -> PoolDataT:
+    def mine(self, pool: 'AnyPoolDriver', pool_data_class: type[PoolDataT]) -> PoolDataT:
         return self.one(pool.poolname, pool_data_class)
 
     def update(self, poolname: str, pool_data: PoolDataT) -> SerializedPoolDataMapping:

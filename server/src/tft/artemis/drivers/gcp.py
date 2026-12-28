@@ -26,8 +26,8 @@ from ..environment import Flavor, FlavorBoot, FlavorCpu, FlavorNetworks, FlavorV
 from ..knobs import Knob
 from ..metrics import PoolResourcesMetrics, PoolResourcesUsage
 from . import (
+    BaseConfigImageFilter,
     CommonErrorCauses,
-    ConfigImageFilter,
     ConsoleUrlData,
     FlavorBasedPoolDriver,
     Instance,
@@ -197,7 +197,17 @@ class InstanceCreationOutcome(ResourceCreationOutcome[GCPInstance]):
     flavor: GCPFlavor
 
 
-class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, BackendFlavor, Instance]):
+class GCPDriver(
+    FlavorBasedPoolDriver[
+        GCPErrorCauses,
+        PoolImageInfo,
+        compute_v1.types.compute.Image,
+        BaseConfigImageFilter,
+        GCPFlavor,
+        BackendFlavor,
+        Instance,
+    ]
+):
     drivername = 'gcp'
 
     pool_data_class = GCPPoolData
@@ -645,58 +655,51 @@ class GCPDriver(FlavorBasedPoolDriver[GCPErrorCauses, PoolImageInfo, GCPFlavor, 
         )
 
     @override
-    def list_images(
-        self, logger: gluetool.log.ContextAdapter, filters: Optional[ConfigImageFilter] = None
-    ) -> Result[list[PoolImageInfo], Failure]:
-        """
-        This method will issue a cloud guest list command and return a list of pool image info objects for this
-        particular cloud.
-        Filters argument contains optional filtering options to be applied on the cloud side.
-        """
+    def _query_backend_images(
+        self, logger: gluetool.log.ContextAdapter, filters: Optional[BaseConfigImageFilter] = None
+    ) -> _Result[list[compute_v1.types.compute.Image], Failure]:
         image_project = self.pool_config['image-project']
 
         images_client = compute_v1.ImagesClient.from_service_account_info(self._service_account_info)
         request_list_images = compute_v1.ListImagesRequest(project=image_project)
 
-        def _from_image(image: compute_v1.types.compute.Image) -> Result[PoolImageInfo, Failure]:
-            try:
-                created_at = self.timestamp_to_datetime(image.creation_timestamp)
-                if created_at.is_error:
-                    return Error(
-                        Failure.from_failure(
-                            'Could not parse image create timestamp', created_at.unwrap_error(), image=image.self_link
-                        )
-                    )
-                ssh_info = PoolImageSSHInfo(username='artemis')
+        try:
+            return _Ok(list(images_client.list(request_list_images)))
 
-                return Ok(
-                    PoolImageInfo(
-                        name=image.name,
-                        id=image.self_link,
-                        # NOTE(ivasilev) gcp outputs all arches as uppercase, like AMD64 or X86_64
-                        arch=image.architecture.lower(),
-                        boot=FlavorBoot(),
-                        ssh=ssh_info,
-                        supports_kickstart=False,
-                        compatible=PoolImageCompatible(),
-                        created_at=created_at.unwrap(),
-                    )
-                )
-            except KeyError as exc:
-                return Error(Failure.from_exc('malformed image description', exc, image_info=image))
+        except Exception as exc:
+            return _Error(Failure.from_exc('failed to query backend images', exc))
 
-        res = []
-        for image in images_client.list(request_list_images):
-            r_image = _from_image(image)
-            if r_image.is_error:
-                return Error(
+    @override
+    def fetch_pool_image_info(self) -> Result[list[PoolImageInfo], Failure]:
+        def _constructor(
+            logger: gluetool.log.ContextAdapter, raw_image: compute_v1.types.compute.Image
+        ) -> Iterator[Result[PoolImageInfo, Failure]]:
+            created_at = self.timestamp_to_datetime(raw_image.creation_timestamp)
+
+            if created_at.is_error:
+                yield Error(
                     Failure.from_failure(
-                        'Failed converting image data to a PoolImageInfo object', r_image.unwrap_error()
+                        'Could not parse image create timestamp', created_at.unwrap_error(), image=raw_image.self_link
                     )
                 )
-            res.append(r_image.unwrap())
 
-        return Ok(res)
+                return
+
+            yield Ok(
+                PoolImageInfo(
+                    name=raw_image.name,
+                    id=raw_image.self_link,
+                    # NOTE(ivasilev) gcp outputs all arches as uppercase, like AMD64 or X86_64
+                    arch=raw_image.architecture.lower(),
+                    boot=FlavorBoot(),
+                    ssh=PoolImageSSHInfo(username='artemis'),
+                    supports_kickstart=False,
+                    compatible=PoolImageCompatible(),
+                    created_at=created_at.unwrap(),
+                )
+            )
+
+        return self._construct_pool_image_infos(self.logger, self._query_backend_images, _constructor)
 
     @override
     @rewrap_to_gluetool

@@ -9,9 +9,11 @@ import operator
 import re
 import sys
 from collections.abc import Iterator
-from typing import Any, Optional, TypedDict, Union, cast, override
+from typing import Any, Optional, TypeAlias, Union, cast, override
 
 import glanceclient
+import glanceclient.v1.images
+import glanceclient.v2.images
 import gluetool.log
 import keystoneauth1
 import novaclient.v2.client
@@ -41,6 +43,7 @@ from ..environment import (
 from ..knobs import Knob
 from ..metrics import PoolMetrics, PoolNetworkResources, PoolResourcesMetrics, PoolResourcesUsage, ResourceType
 from . import (
+    BaseConfigImageFilter,
     ConsoleUrlData,
     FlavorBasedPoolDriver,
     GuestLogUpdateProgress,
@@ -106,13 +109,7 @@ KNOB_ENVIRONMENT_TO_IMAGE_MAPPING_NEEDLE: Knob[str] = Knob(
 
 OPENSTACK_DATETIME_FORMAT = '%Y-%m-%dT%H:%M:%SZ'
 
-ConfigImageFilter = TypedDict(
-    'ConfigImageFilter',
-    {
-        'name-regex': str,
-    },
-    total=False,
-)
+ConfigImageFilter: TypeAlias = BaseConfigImageFilter
 
 
 class OpenStackErrorCauses(enum.Enum):
@@ -211,8 +208,19 @@ class InstanceCreationOutcome(ResourceCreationOutcome[OpenStackInstance]):
     image: PoolImageInfo
 
 
+BackendImage: TypeAlias = Union[glanceclient.v1.images.Image, Any]
+
+
 class OpenStackDriver(
-    FlavorBasedPoolDriver[OpenStackErrorCauses, PoolImageInfo, Flavor, novaclient.v2.flavors.Flavor, Instance]
+    FlavorBasedPoolDriver[
+        OpenStackErrorCauses,
+        PoolImageInfo,
+        BackendImage,
+        ConfigImageFilter,
+        Flavor,
+        novaclient.v2.flavors.Flavor,
+        Instance,
+    ]
 ):
     drivername = 'openstack'
 
@@ -957,54 +965,41 @@ class OpenStackDriver(
         return Ok(resources)
 
     @override
-    def list_images(
-        self,
-        logger: gluetool.log.ContextAdapter,
-        filters: Optional[ConfigImageFilter] = None,
-    ) -> Result[list[PoolImageInfo], Failure]:
-        """
-        This method will issue a cloud guest list command and return a list of pool image info objects for this
-        particular cloud.
-        Filters argument contains optional filtering options to be applied on the cloud side.
-        """
+    def _query_backend_images(
+        self, logger: gluetool.log.ContextAdapter, filters: Optional[ConfigImageFilter] = None
+    ) -> _Result[list[BackendImage], Failure]:
         r_glance = self._get_glance()
+
         if r_glance.is_error:
-            return Error(r_glance.unwrap_error())
+            return _Error(r_glance.unwrap_error())
 
         r_raw_images = safe_call(r_glance.unwrap().images.list)
+
         if r_raw_images.is_error:
-            return Error(Failure.from_failure('Failed to list images', r_raw_images.unwrap_error()))
+            return _Error(Failure.from_failure('Failed to list images', r_raw_images.unwrap_error()))
 
-        def _from_raw_image(image: dict[str, Any]) -> Result[PoolImageInfo, Failure]:
-            try:
-                return Ok(
-                    PoolImageInfo(
-                        name=image['name'],
-                        id=image['id'],
-                        arch=None,
-                        boot=FlavorBoot(method=[image.get('hw_firmware_type', 'bios')]),
-                        ssh=PoolImageSSHInfo(),
-                        supports_kickstart=False,
-                        compatible=PoolImageCompatible(),
-                        # openstack image list command doesn't show creation date
-                        created_at=None,
-                    )
+        return _Ok(list(r_raw_images.unwrap()))
+
+    @override
+    def fetch_pool_image_info(self) -> Result[list[PoolImageInfo], Failure]:
+        def _constructor(
+            logger: gluetool.log.ContextAdapter, raw_image: BackendImage
+        ) -> Iterator[Result[PoolImageInfo, Failure]]:
+            yield Ok(
+                PoolImageInfo(
+                    name=raw_image['name'],
+                    id=raw_image['id'],
+                    arch=None,
+                    boot=FlavorBoot(method=[raw_image.get('hw_firmware_type', 'bios')]),
+                    ssh=PoolImageSSHInfo(),
+                    supports_kickstart=False,
+                    compatible=PoolImageCompatible(),
+                    # openstack image list command doesn't show creation date
+                    created_at=None,
                 )
-            except KeyError as exc:
-                return Error(Failure.from_exc('malformed image description', exc, image=image['id']))
+            )
 
-        res = []
-        for image_raw in cast(list[dict[str, Any]], r_raw_images.unwrap()):
-            r_image = _from_raw_image(image_raw)
-            if r_image.is_error:
-                return Error(
-                    Failure.from_failure(
-                        'Failed converting image data to a PoolImageInfo object', r_image.unwrap_error()
-                    )
-                )
-            res.append(r_image.unwrap())
-
-        return Ok(res)
+        return self._construct_pool_image_infos(self.logger, self._query_backend_images, _constructor)
 
     @override
     def fetch_pool_flavor_info(self) -> Result[list[Flavor], Failure]:

@@ -177,7 +177,11 @@ class APINetworkInfo(TypedDict, total=False):
     DefaultNetworkCardIndex: int
 
 
-class APIImageType(TypedDict):
+class BackendImage(TypedDict):
+    """
+    A type of AWS image description as provided by the output of ``ec2 describe-images``.
+    """
+
     Name: Optional[str]
     ImageId: str
     Architecture: str
@@ -189,7 +193,15 @@ class APIImageType(TypedDict):
 
 ConfigImageFilter = TypedDict(
     'ConfigImageFilter',
-    {'name-wildcard': str, 'name-regex': str, 'creation-date-regex': str, 'owner': str, 'max-age': int},
+    {
+        # From BaseConfigImageFilter
+        'name-regex': str,
+        # Additional filters
+        'creation-date-regex': str,
+        'max-age': int,
+        'name-wildcard': str,
+        'owner': str,
+    },
     total=False,
 )
 
@@ -1827,7 +1839,17 @@ def filter_flavors_image_boot_method(
     return Ok(FilterRuling.from_flavors(image, flavors, matcher=_boot_method_requested))
 
 
-class AWSDriver(FlavorBasedPoolDriver[AWSErrorCauses, AWSPoolImageInfo, AWSFlavor, BackendFlavor, Instance]):
+class AWSDriver(
+    FlavorBasedPoolDriver[
+        AWSErrorCauses,
+        AWSPoolImageInfo,
+        BackendImage,
+        ConfigImageFilter,
+        AWSFlavor,
+        BackendFlavor,
+        Instance,
+    ]
+):
     drivername = 'aws'
 
     image_info_class = AWSPoolImageInfo
@@ -1920,9 +1942,7 @@ class AWSDriver(FlavorBasedPoolDriver[AWSErrorCauses, AWSPoolImageInfo, AWSFlavo
 
         return _Ok(cast(list[BackendFlavor], r_raw_flavors.unwrap()))
 
-    # ignore[override]: mismatch with PoolImageInfoT in the parent, will be resolved with later patches focusing on
-    # the deduplication.
-    def _guest_request_to_image_or_none(  # type: ignore[override]
+    def _guest_request_to_image_or_none(
         self,
         logger: gluetool.log.ContextAdapter,
         session: sqlalchemy.orm.session.Session,
@@ -1961,22 +1981,16 @@ class AWSDriver(FlavorBasedPoolDriver[AWSErrorCauses, AWSPoolImageInfo, AWSFlavo
         return _Ok(capabilities)
 
     @override
-    def list_images(
-        self,
-        logger: gluetool.log.ContextAdapter,
-        filters: Optional[ConfigImageFilter] = None,  # type: ignore[override]
-    ) -> Result[list[PoolImageInfo], Failure]:
-        """
-        This method will issue a cloud guest list command and return a list of pool image info objects for this
-        particular cloud.
-        Filters argument contains optional filtering options to be applied on the cloud side.
-        """
-        raw_images: list[APIImageType] = []
-        cli_options = ['ec2', 'describe-images']
+    def _query_backend_images(
+        self, logger: gluetool.log.ContextAdapter, filters: Optional[ConfigImageFilter] = None
+    ) -> _Result[list[BackendImage], Failure]:
         filters = filters or {}
+
+        cli_options: list[str] = ['ec2', 'describe-images']
 
         if 'owner' in filters:
             cli_options += ['--owners', filters['owner']]
+
         else:
             cli_options += ['--owners', 'self']
 
@@ -1984,64 +1998,11 @@ class AWSDriver(FlavorBasedPoolDriver[AWSErrorCauses, AWSPoolImageInfo, AWSFlavo
             cli_options += ['--filter', f'Name=name,Values={filters["name-wildcard"]}']
 
         r_raw_images = self._aws_command(cli_options, key='Images', commandname='aws.ec2-describe-images')
+
         if r_raw_images.is_error:
-            return Error(Failure.from_failure('failed to fetch image information', r_raw_images.unwrap_error()))
+            return _Error(Failure.from_failure('failed to fetch image information', r_raw_images.unwrap_error()))
 
-        raw_images = cast(list[APIImageType], r_raw_images.unwrap())
-
-        def _from_raw_image(image: APIImageType) -> Result[PoolImageInfo, Failure]:
-            try:
-                aws_boot_mode = cast(Optional[str], JQ_QUERY_IMAGE_SUPPORTED_BOOT_MODE.input(image).first())
-
-            except Exception as exc:
-                return Error(Failure.from_exc('failed to parse AWS output', exc))
-
-            try:
-                arch = _aws_arch_to_arch(image['Architecture'])
-                created_at = self.timestamp_to_datetime(image['CreationDate'])
-                if created_at.is_error:
-                    return Error(
-                        Failure.from_failure(
-                            'Could not convert timestamp', created_at.unwrap_error(), image=image['ImageId']
-                        )
-                    )
-
-                return Ok(
-                    AWSPoolImageInfo(
-                        # .Name is optional and may be undefined or missing - use .ImageId in such a case
-                        name=image.get('Name') or image['ImageId'],
-                        id=image['ImageId'],
-                        arch=arch,
-                        boot=FlavorBoot(method=_aws_ami_boot_mode_to_boot_method(aws_boot_mode, arch))
-                        if aws_boot_mode is not None
-                        else FlavorBoot(),
-                        ssh=PoolImageSSHInfo(),
-                        supports_kickstart=False,
-                        compatible=PoolImageCompatible(),
-                        platform_details=image['PlatformDetails'],
-                        block_device_mappings=image['BlockDeviceMappings'],
-                        # some AMI lack this field, and we need to make sure it's really a boolean, not `null` or
-                        # `None`
-                        ena_support=image.get('EnaSupport', False) or False,
-                        boot_mode=aws_boot_mode,
-                        created_at=created_at.unwrap(),
-                    )
-                )
-            except KeyError as exc:
-                return Error(Failure.from_exc('malformed image description', exc, image_info=image))
-
-        res = []
-        for image_raw in raw_images:
-            r_image = _from_raw_image(image_raw)
-            if r_image.is_error:
-                return Error(
-                    Failure.from_failure(
-                        'Failed converting image data to a PoolImageInfo object', r_image.unwrap_error()
-                    )
-                )
-            res.append(r_image.unwrap())
-
-        return Ok(res)
+        return _Ok(cast(list[BackendImage], r_raw_images.unwrap()))
 
     @override
     def release_pool_resources(
@@ -3548,6 +3509,50 @@ class AWSDriver(FlavorBasedPoolDriver[AWSErrorCauses, AWSPoolImageInfo, AWSFlavo
             resource_ids.append(AWSPoolResourcesIDs(security_group=pool_data.security_group))
 
         return self.dispatch_resource_cleanup(logger, transaction, *resource_ids, guest_request=guest_request)
+
+    @override
+    def fetch_pool_image_info(self) -> Result[list[AWSPoolImageInfo], Failure]:
+        def _constructor(
+            logger: gluetool.log.ContextAdapter, raw_image: BackendImage
+        ) -> Iterator[Result[AWSPoolImageInfo, Failure]]:
+            aws_boot_mode = cast(Optional[str], JQ_QUERY_IMAGE_SUPPORTED_BOOT_MODE.input(raw_image).first())
+
+            arch = _aws_arch_to_arch(raw_image['Architecture'])
+
+            created_at = self.timestamp_to_datetime(raw_image['CreationDate'])
+
+            if created_at.is_error:
+                yield Error(
+                    Failure.from_failure(
+                        'Could not convert timestamp', created_at.unwrap_error(), image=raw_image['ImageId']
+                    )
+                )
+
+                return
+
+            yield Ok(
+                AWSPoolImageInfo(
+                    # .Name is optional and may be undefined or missing - use .ImageId in such a case
+                    name=raw_image.get('Name') or raw_image['ImageId'],
+                    id=raw_image['ImageId'],
+                    arch=arch,
+                    boot=FlavorBoot(method=_aws_ami_boot_mode_to_boot_method(aws_boot_mode, arch))
+                    if aws_boot_mode is not None
+                    else FlavorBoot(),
+                    ssh=PoolImageSSHInfo(),
+                    supports_kickstart=False,
+                    compatible=PoolImageCompatible(),
+                    platform_details=raw_image['PlatformDetails'],
+                    block_device_mappings=raw_image['BlockDeviceMappings'],
+                    # some AMI lack this field, and we need to make sure it's really a boolean, not `null` or
+                    # `None`
+                    ena_support=raw_image.get('EnaSupport', False) or False,
+                    boot_mode=aws_boot_mode,
+                    created_at=created_at.unwrap(),
+                )
+            )
+
+        return self._construct_pool_image_infos(self.logger, self._query_backend_images, _constructor)
 
     @override
     def fetch_pool_flavor_info(self) -> Result[list[AWSFlavor], Failure]:

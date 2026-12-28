@@ -1,18 +1,19 @@
 # Copyright Contributors to the Testing Farm project.
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Optional, override
+from typing import Any, Optional, TypeAlias, override
 
 import gluetool.log
 import gluetool.utils
 import sqlalchemy.orm.session
 from gluetool.result import Error, Ok, Result
+from returns.result import Result as _Result, Success as _Ok
 
 from .. import Failure
 from ..db import GuestRequest, Transaction
 from . import (
+    BaseConfigImageFilter,
     CommonErrorCauses,
-    ConfigImageFilter,
     ConsoleUrlData,
     Instance,
     PoolData,
@@ -30,8 +31,18 @@ LocalhostErrorCauses = CommonErrorCauses
 
 error_cause_extractor = create_error_cause_extractor(LocalhostErrorCauses)
 
+BackendImage: TypeAlias = Any
 
-class LocalhostDriver(PoolDriver[LocalhostErrorCauses, Instance]):
+
+class LocalhostDriver(
+    PoolDriver[
+        LocalhostErrorCauses,
+        Instance,
+        PoolImageInfo,
+        BackendImage,
+        BaseConfigImageFilter,
+    ]
+):
     """
     A dummy driver always "provisioning" a localhost for the given guest.
     """
@@ -41,9 +52,13 @@ class LocalhostDriver(PoolDriver[LocalhostErrorCauses, Instance]):
     error_cause_extractor = staticmethod(error_cause_extractor)
 
     @override
-    def list_images(
-        self, logger: gluetool.log.ContextAdapter, filters: Optional[ConfigImageFilter] = None
-    ) -> Result[list[PoolImageInfo], Failure]:
+    def _query_backend_images(
+        self, logger: gluetool.log.ContextAdapter, filters: Optional[BaseConfigImageFilter] = None
+    ) -> _Result[list[BackendImage], Failure]:
+        return _Ok([])
+
+    @override
+    def fetch_pool_image_info(self) -> Result[list[PoolImageInfo], Failure]:
         return Ok([])
 
     @override

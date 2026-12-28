@@ -7,7 +7,7 @@ Helpers for driver hooks. Common, often-used actions and primitives.
 
 import os
 import threading
-from typing import Any, Optional
+from typing import Optional
 
 import gluetool.log
 import gluetool.utils
@@ -18,7 +18,7 @@ from returns.pipeline import is_successful
 from .. import Failure, log_dict_yaml, render_template
 from ..environment import Environment
 from ..knobs import KNOB_CONFIG_DIRPATH, Knob
-from . import ImageInfoMapperResultType, PoolDriver, PoolImageInfo
+from . import AnyPoolDriver, ImageInfoMapperResultType, PoolImageInfo
 
 KNOB_CACHE_PATTERN_MAPS: Knob[bool] = Knob(
     'pool.cache-pattern-maps',
@@ -81,7 +81,7 @@ def get_pattern_map(
 def map_environment_to_imagename_by_pattern_map(
     logger: gluetool.log.ContextAdapter,
     session: sqlalchemy.orm.session.Session,
-    pool: PoolDriver[Any, Any],
+    pool: AnyPoolDriver,
     environment: Environment,
     needle_template: str,
     mapping_filename: Optional[str] = None,
@@ -151,7 +151,7 @@ def map_environment_to_imagename_by_pattern_map(
 def map_environment_to_image_info(
     logger: gluetool.log.ContextAdapter,
     session: sqlalchemy.orm.session.Session,
-    pool: PoolDriver[Any, Any],
+    pool: AnyPoolDriver,
     environment: Environment,
     needle_template: str,
     mapping_filename: Optional[str] = None,

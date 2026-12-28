@@ -6,7 +6,6 @@ Default flavor filtering for flavor-based pools.
 """
 
 from collections.abc import Sequence
-from typing import Any
 
 import gluetool.log
 import sqlalchemy
@@ -29,7 +28,7 @@ def hook_AZURE_FLAVOR_FILTERS(  # noqa: N802
     *,
     logger: gluetool.log.ContextAdapter,
     session: sqlalchemy.orm.session.Session,
-    pool: tft.artemis.drivers.FlavorBasedPoolDriver[Any, Any, Any, Any, Any],
+    pool: tft.artemis.drivers.AnyFlavorBasedPoolDriver,
     guest_request: tft.artemis.db.GuestRequest,
     image: PoolImageInfo,
     flavors: Sequence[Flavor],

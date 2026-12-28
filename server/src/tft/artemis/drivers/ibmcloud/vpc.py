@@ -130,7 +130,7 @@ error_cause_extractor = create_error_cause_extractor(
 )
 
 
-class APIImageType(TypedDict):
+class BackendImage(TypedDict):
     name: str
     crn: str
     id: str
@@ -144,12 +144,14 @@ class APIImageType(TypedDict):
 ConfigImageFilter = TypedDict(
     'ConfigImageFilter',
     {
-        'visibility': str,
+        # From BaseConfigImageFilter
+        'name-regex': str,
+        # Additional filters
+        'arch-regex': str,
         'owner-type': str,
         'status': str,
         'user-data-format': str,
-        'name-regex': str,
-        'arch-regex': str,
+        'visibility': str,
     },
     total=False,
 )
@@ -173,7 +175,17 @@ class IBMCloudVPCPoolImageInfo(PoolImageInfo):
     user_data_format: str
 
 
-class IBMCloudVPCDriver(IBMCloudDriver[IBMCloudVPCErrorCauses, BackendInstance, IBMCloudVPCInstance, BackendFlavor]):
+class IBMCloudVPCDriver(
+    IBMCloudDriver[
+        IBMCloudVPCErrorCauses,
+        IBMCloudVPCPoolImageInfo,
+        BackendImage,
+        ConfigImageFilter,
+        BackendInstance,
+        IBMCloudVPCInstance,
+        BackendFlavor,
+    ]
+):
     drivername = 'ibmcloud-vpc'
 
     image_info_class = IBMCloudVPCPoolImageInfo
@@ -277,77 +289,69 @@ class IBMCloudVPCDriver(IBMCloudDriver[IBMCloudVPCErrorCauses, BackendInstance, 
         )
 
     @override
-    def list_images(
-        self,
-        logger: gluetool.log.ContextAdapter,
-        filters: Optional[ConfigImageFilter] = None,  # type: ignore[override]
-    ) -> Result[list[PoolImageInfo], Failure]:
-        """
-        This method will issue a cloud guest list command and return a list of pool image info objects for this
-        particular cloud.
-        Filters argument contains optional filtering options to be applied on the cloud side.
-        """
+    def _query_backend_images(
+        self, logger: gluetool.log.ContextAdapter, filters: Optional[ConfigImageFilter] = None
+    ) -> _Result[list[BackendImage], Failure]:
+        filters = filters or {}
+
         resource_group = self.pool_config.get('resource-group', 'Default')
 
         list_images_cmd = ['is', 'images', '--output', 'json', '--resource-group-name', resource_group]
-        filters = filters or {}
+
         if 'visibility' in filters:
             list_images_cmd.extend(['--visibility', filters['visibility']])
+
         if 'owner-type' in filters:
             list_images_cmd.extend(['--owner-type', filters['owner-type']])
+
         if 'status' in filters:
             list_images_cmd.extend(['--status', filters['status']])
+
         if 'user-data-format' in filters:
             list_images_cmd.extend(['--user-data-format', filters['user-data-format']])
 
-        raw_images: list[APIImageType] = []
         with IBMCloudSession(logger, self) as session:
             r_images_list = session.run(logger, list_images_cmd, commandname='ibmcloud.vm-image-list')
 
             if r_images_list.is_error:
-                return Error(Failure.from_failure('failed to fetch image information', r_images_list.unwrap_error()))
-            raw_images = cast(list[APIImageType], r_images_list.unwrap())
+                return _Error(Failure.from_failure('failed to fetch image information', r_images_list.unwrap_error()))
 
-        def _from_raw_image(image: APIImageType) -> Result[PoolImageInfo, Failure]:
-            try:
-                created_at = self.timestamp_to_datetime(image['created_at'])
-                if created_at.is_error:
-                    return Error(
-                        Failure.from_failure(
-                            'Could not parse image create timestamp', created_at.unwrap_error(), image=image['id']
-                        )
-                    )
-                return Ok(
-                    IBMCloudVPCPoolImageInfo(
-                        crn=image['crn'],
-                        id=image['id'],
-                        name=image['name'],
-                        status=image['status'],
-                        visibility=image['visibility'],
-                        user_data_format=image['user_data_format'],
-                        arch=image['operating_system']['architecture'],
-                        boot=FlavorBoot(),
-                        ssh=PoolImageSSHInfo(),
-                        supports_kickstart=False,
-                        compatible=PoolImageCompatible(),
-                        created_at=created_at.unwrap(),
-                    )
-                )
-            except KeyError as exc:
-                return Error(Failure.from_exc('malformed image description', exc, image_info=image))
+            return _Ok(cast(list[BackendImage], r_images_list.unwrap()))
 
-        res = []
-        for image_raw in raw_images:
-            r_image = _from_raw_image(image_raw)
-            if r_image.is_error:
-                return Error(
+    @override
+    def fetch_pool_image_info(self) -> Result[list[IBMCloudVPCPoolImageInfo], Failure]:
+        def _constructor(
+            logger: gluetool.log.ContextAdapter, raw_image: BackendImage
+        ) -> Iterator[Result[IBMCloudVPCPoolImageInfo, Failure]]:
+            created_at = self.timestamp_to_datetime(raw_image['created_at'])
+
+            if created_at.is_error:
+                yield Error(
                     Failure.from_failure(
-                        'Failed converting image data to a PoolImageInfo object', r_image.unwrap_error()
+                        'Could not parse image create timestamp', created_at.unwrap_error(), image=raw_image['id']
                     )
                 )
-            res.append(r_image.unwrap())
 
-        return Ok(res)
+                return
+
+            yield Ok(
+                IBMCloudVPCPoolImageInfo(
+                    crn=raw_image['crn'],
+                    id=raw_image['id'],
+                    name=raw_image['name'],
+                    status=raw_image['status'],
+                    visibility=raw_image['visibility'],
+                    user_data_format=raw_image['user_data_format'],
+                    arch=raw_image['operating_system']['architecture'],
+                    boot=FlavorBoot(),
+                    ssh=PoolImageSSHInfo(),
+                    supports_kickstart=False,
+                    compatible=PoolImageCompatible(),
+                    created_at=created_at.unwrap(),
+                )
+            )
+
+        return self._construct_pool_image_infos(self.logger, self._query_backend_images, _constructor)
 
     def fetch_pool_resources_metrics(
         self, logger: gluetool.log.ContextAdapter

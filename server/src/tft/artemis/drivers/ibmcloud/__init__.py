@@ -21,13 +21,16 @@ from ...db import GuestRequest, Transaction
 from ...drivers import (
     UNKNOWN_FLAVOR_NAME,
     BackendFlavorT,
+    BackendImageT,
     CLISessionPermanentDir,
+    ConfigImageFilterT,
     ConsoleUrlData,
     ErrorCausesT,
     FlavorBasedPoolDriver,
     Instance,
     PoolData,
     PoolImageInfo,
+    PoolImageInfoT,
     PoolResourcesIDs,
     ProvisioningProgress,
     ProvisioningState,
@@ -290,9 +293,25 @@ class IBMCloudSession(CLISessionPermanentDir):
 
 
 class IBMCloudDriver(
-    FlavorBasedPoolDriver[ErrorCausesT, PoolImageInfo, IBMCloudFlavor, BackendFlavorT, IBMCloudInstanceT],
+    FlavorBasedPoolDriver[
+        ErrorCausesT,
+        PoolImageInfoT,
+        BackendImageT,
+        ConfigImageFilterT,
+        IBMCloudFlavor,
+        BackendFlavorT,
+        IBMCloudInstanceT,
+    ],
     abc.ABC,
-    Generic[ErrorCausesT, BackendInstanceT, IBMCloudInstanceT, BackendFlavorT],
+    Generic[
+        ErrorCausesT,
+        PoolImageInfoT,
+        BackendImageT,
+        ConfigImageFilterT,
+        BackendInstanceT,
+        IBMCloudInstanceT,
+        BackendFlavorT,
+    ],
 ):
     drivername = 'abstract-ibmcloud-driver'
 

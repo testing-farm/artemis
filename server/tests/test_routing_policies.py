@@ -17,7 +17,7 @@ just a couple of parameters - together with fixtures, this makes the actual test
 """
 
 import datetime
-from typing import Any, NamedTuple, Optional, cast
+from typing import NamedTuple, Optional, cast
 from unittest.mock import MagicMock
 
 import _pytest.monkeypatch
@@ -34,7 +34,7 @@ import tft.artemis.context
 import tft.artemis.db
 import tft.artemis.drivers.localhost
 import tft.artemis.routing_policies
-from tft.artemis.drivers import PoolDriver
+from tft.artemis.drivers import AnyPoolDriver
 from tft.artemis.metrics import PoolMetrics
 
 from . import MockPatcher
@@ -67,7 +67,7 @@ class MockInputs(NamedTuple):
     logger: gluetool.log.ContextAdapter
     session: sqlalchemy.orm.session.Session
     transaction: tft.artemis.db.Transaction
-    pools: list[PoolDriver[Any, Any]]
+    pools: list[AnyPoolDriver]
     guest_request: MagicMock
 
 
@@ -132,7 +132,7 @@ def test_boilerplate(mock_inputs: MockInputs) -> None:
     def policy_dummy_whatever(
         logger: gluetool.log.ContextAdapter,
         session: sqlalchemy.orm.session.Session,
-        pools: list[PoolDriver[Any, Any]],
+        pools: list[AnyPoolDriver],
         guest_request: tft.artemis.db.GuestRequest,
     ) -> tft.artemis.routing_policies.PolicyReturnType:
         assert isinstance(logger, tft.artemis.routing_policies.PolicyLogger)
@@ -161,7 +161,7 @@ def test_boilerplate_error(mock_inputs: MockInputs) -> None:
     def policy_dummy_whatever(
         logger: gluetool.log.ContextAdapter,
         session: sqlalchemy.orm.session.Session,
-        pools: list[PoolDriver[Any, Any]],
+        pools: list[AnyPoolDriver],
         guest_request: tft.artemis.db.GuestRequest,
     ) -> tft.artemis.routing_policies.PolicyReturnType:
         return mock_return_value
@@ -181,7 +181,7 @@ def test_boilerplate_crash(mock_inputs: MockInputs) -> None:
     def policy_dummy_whatever(
         logger: gluetool.log.ContextAdapter,
         session: sqlalchemy.orm.session.Session,
-        pools: list[PoolDriver[Any, Any]],
+        pools: list[AnyPoolDriver],
         guest_request: tft.artemis.db.GuestRequest,
     ) -> tft.artemis.routing_policies.PolicyReturnType:
         raise mock_exception
@@ -312,7 +312,7 @@ def test_run_routing_policies_shares_pool_metrics(mock_inputs: MockInputs, mockp
     def policy_collecting_metrics(
         logger: gluetool.log.ContextAdapter,
         session: sqlalchemy.orm.session.Session,
-        pools: list[PoolDriver[Any, Any]],
+        pools: list[AnyPoolDriver],
         guest_request: tft.artemis.db.GuestRequest,
     ) -> tft.artemis.routing_policies.PolicyReturnType:
         r_pool_metrics = tft.artemis.routing_policies.collect_pool_metrics(pools)
@@ -368,12 +368,12 @@ def test_create_preferrence_filter_by_driver_class_no_trigger(mock_inputs: MockI
     mock_logger, mock_session, _, _, mock_guest_request = mock_inputs
 
     policy = tft.artemis.routing_policies.create_preferrence_filter_by_driver_class(
-        'dummy-custom-policy', cast(type[PoolDriver[Any, Any]], dict)
+        'dummy-custom-policy', cast(type[AnyPoolDriver], dict)
     )
 
     assert cast(tft.artemis.routing_policies.PolicyWrapperType, policy).policy_name == 'dummy-custom-policy'
 
-    mock_pools: list[PoolDriver[Any, Any]] = [
+    mock_pools: list[AnyPoolDriver] = [
         DummyPool(mock_logger, 'pool1', {}),
         DummyPool(mock_logger, 'pool2', {}),
         DummyPool(mock_logger, 'pool3', {}),
@@ -396,7 +396,7 @@ def test_create_preferrence_filter_by_driver_class(mock_inputs: MockInputs) -> N
 
     assert cast(tft.artemis.routing_policies.PolicyWrapperType, policy).policy_name == 'dummy-custom-policy'
 
-    mock_pools: list[PoolDriver[Any, Any]] = [
+    mock_pools: list[AnyPoolDriver] = [
         tft.artemis.drivers.localhost.LocalhostDriver(mock_logger, 'pool1', {}),
         tft.artemis.drivers.localhost.LocalhostDriver(mock_logger, 'pool2', {}),
         DummyPool(mock_logger, 'pool3', {}),
@@ -460,7 +460,7 @@ def test_run_routing_policies_error(
 
 
 def do_test_policy_match_pool_name(
-    mock_inputs: MockInputs, pool_name: Optional[str], expected_pools: Optional[list[PoolDriver[Any, Any]]]
+    mock_inputs: MockInputs, pool_name: Optional[str], expected_pools: Optional[list[AnyPoolDriver]]
 ) -> None:
     mock_logger, mock_session, _, mock_pools, mock_guest_request = mock_inputs
 

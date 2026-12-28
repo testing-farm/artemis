@@ -12,7 +12,7 @@ import shlex
 import stat
 from collections.abc import Callable, Sequence
 from re import Pattern
-from typing import Any, Optional, cast, override
+from typing import Any, Optional, TypeAlias, cast, override
 
 import bs4
 import bs4._typing
@@ -54,9 +54,9 @@ from ..environment import (
 from ..knobs import KNOB_DISABLE_CERT_VERIFICATION, KNOB_HTTP_TIMEOUT, Knob
 from ..metrics import PoolMetrics, PoolResourcesMetrics, PoolResourcesUsage, ResourceType
 from . import (
+    BaseConfigImageFilter,
     CanAcquire,
     CLIOutput,
-    ConfigImageFilter,
     ConsoleUrlData,
     GuestLogUpdateProgress,
     Instance,
@@ -1188,13 +1188,24 @@ def create_beaker_filter(
     return Ok(r_pruned_filter.unwrap())
 
 
+BackendImage: TypeAlias = Any
+
+
 @dataclasses.dataclass(repr=False)
 class BeakerPoolImageInfo(PoolImageInfo):
     variant: Optional[str] = 'Server'
     bootc_image: Optional[str] = None
 
 
-class BeakerDriver(PoolDriver[BeakerErrorCauses, Instance]):
+class BeakerDriver(
+    PoolDriver[
+        BeakerErrorCauses,
+        Instance,
+        BeakerPoolImageInfo,
+        BackendImage,
+        BaseConfigImageFilter,
+    ]
+):
     drivername = 'beaker'
 
     image_info_class = BeakerPoolImageInfo
@@ -1442,21 +1453,18 @@ class BeakerDriver(PoolDriver[BeakerErrorCauses, Instance]):
         return Ok(ReleasePoolResourcesState.RELEASED)
 
     @override
-    def list_images(
-        self,
-        logger: gluetool.log.ContextAdapter,
-        filters: Optional[ConfigImageFilter] = None,
-    ) -> Result[list[PoolImageInfo], Failure]:
-        """
-        This method will issue a cloud guest list command and return a list of pool image info objects for this
-        particular cloud.
-        Filters argument contains optional filtering options to be applied on the cloud side.
-        """
+    def _query_backend_images(
+        self, logger: gluetool.log.ContextAdapter, filters: Optional[BaseConfigImageFilter] = None
+    ) -> _Result[list[BackendImage], Failure]:
+        return _Ok([])
+
+    @override
+    def fetch_pool_image_info(self) -> Result[list[BeakerPoolImageInfo], Failure]:
         return Ok([])
 
     def image_name_to_image_info(
         self, logger: gluetool.log.ContextAdapter, imagename: str
-    ) -> Result[PoolImageInfo, Failure]:
+    ) -> Result[BeakerPoolImageInfo, Failure]:
         # TODO: is it true that `name` is equal to `id` in Beaker? Is really each `name` we get from
         # the `compose` => `image name` mapping really the same as "ID" of the distro? I believe this
         # is indeed correct, but needs checking.

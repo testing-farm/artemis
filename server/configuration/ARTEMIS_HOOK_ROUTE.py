@@ -10,8 +10,6 @@ but you probably won't need to touch :py:func:`hook_ROUTE` - it's pretty generic
 :py:data:`POLICIES`. Change that list rather than the code, since the decisions should happen in policies.
 """
 
-from typing import Any
-
 import gluetool.log
 import sqlalchemy
 
@@ -22,7 +20,7 @@ import tft.artemis.drivers.ibmcloud.power
 import tft.artemis.drivers.ibmcloud.vpc
 import tft.artemis.drivers.openstack
 from tft.artemis.db import GuestRequest, Transaction
-from tft.artemis.drivers import PoolDriver
+from tft.artemis.drivers import AnyPoolDriver
 from tft.artemis.routing_policies import (
     PolicyReturnType,
     create_preferrence_filter_by_driver_class,
@@ -96,6 +94,6 @@ def hook_ROUTE(  # noqa: N802
     session: sqlalchemy.orm.session.Session,
     transaction: Transaction,
     guest_request: GuestRequest,
-    pools: list[PoolDriver[Any, Any]],
+    pools: list[AnyPoolDriver],
 ) -> PolicyReturnType:
     return run_routing_policies(logger, session, transaction, guest_request, pools, POLICIES)

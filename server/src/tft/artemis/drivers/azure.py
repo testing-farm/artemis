@@ -115,11 +115,20 @@ AZURE_DATETIME_FALLBACK_FRACTION_PATTERN = re.compile(r'(\.\d{6})\d+')
 
 
 ConfigImageFilter = TypedDict(
-    'ConfigImageFilter', {'name-regex': str, 'offer': str, 'publisher': str, 'sku': str}, total=False
+    'ConfigImageFilter',
+    {
+        # From BaseConfigImageFilter
+        'name-regex': str,
+        # Additional filters
+        'offer': str,
+        'publisher': str,
+        'sku': str,
+    },
+    total=False,
 )
 
 
-class APIImageType(TypedDict):
+class BackendImage(TypedDict):
     name: Optional[str]
     architecture: str
     offer: str
@@ -337,7 +346,15 @@ class AzureSession(CLISessionTemporaryDir):
 
 
 class AzureDriver(
-    FlavorBasedPoolDriver[AzureErrorCauses, AzurePoolImageInfo, AzureFlavor, BackendFlavor, AzureInstance]
+    FlavorBasedPoolDriver[
+        AzureErrorCauses,
+        AzurePoolImageInfo,
+        BackendImage,
+        ConfigImageFilter,
+        AzureFlavor,
+        BackendFlavor,
+        AzureInstance,
+    ]
 ):
     drivername = 'azure'
 
@@ -1168,24 +1185,19 @@ class AzureDriver(
         )
 
     @override
-    def list_images(
-        self,
-        logger: gluetool.log.ContextAdapter,
-        filters: Optional[ConfigImageFilter] = None,  # type: ignore[override]
-    ) -> Result[list[PoolImageInfo], Failure]:
-        """
-        This method will issue a cloud guest list command and return a list of pool image info objects for this
-        particular cloud.
-        Filters argument contains optional filtering options to be applied on the cloud side.
-        """
-        list_images_cmd = ['vm', 'image', 'list', '--all']
-        raw_images: list[APIImageType] = []
+    def _query_backend_images(
+        self, logger: gluetool.log.ContextAdapter, filters: Optional[ConfigImageFilter] = None
+    ) -> _Result[list[BackendImage], Failure]:
         filters = filters or {}
+
+        list_images_cmd = ['vm', 'image', 'list', '--all']
 
         if 'offer' in filters:
             list_images_cmd.extend(['--offer', filters['offer']])
+
         if 'sku' in filters:
             list_images_cmd.extend(['--sku', filters['sku']])
+
         if 'publisher' in filters:
             list_images_cmd.extend(['--publisher', filters['publisher']])
 
@@ -1193,45 +1205,35 @@ class AzureDriver(
             r_images_list = session.run(logger, list_images_cmd, commandname='az.vm-image-list')
 
             if r_images_list.is_error:
-                return Error(Failure.from_failure('failed to fetch image information', r_images_list.unwrap_error()))
+                return _Error(Failure.from_failure('failed to fetch image information', r_images_list.unwrap_error()))
 
-            raw_images = cast(list[APIImageType], r_images_list.unwrap())
+            return _Ok(cast(list[BackendImage], r_images_list.unwrap()))
 
-        def _from_raw_image(image: APIImageType) -> Result[PoolImageInfo, Failure]:
-            try:
-                return Ok(
-                    AzurePoolImageInfo(
-                        name=image['urn'],
-                        id=image['urn'],
-                        urn=image['urn'],
-                        offer=image['offer'],
-                        publisher=image['publisher'],
-                        sku=image['sku'],
-                        version=image['version'],
-                        arch=_azure_arch_to_arch(image['architecture']),
-                        boot=FlavorBoot(),
-                        ssh=PoolImageSSHInfo(),
-                        supports_kickstart=False,
-                        compatible=PoolImageCompatible(),
-                        # azure image list command doesn't show creation date
-                        created_at=None,
-                    )
+    @override
+    def fetch_pool_image_info(self) -> Result[list[AzurePoolImageInfo], Failure]:
+        def _constructor(
+            logger: gluetool.log.ContextAdapter, raw_image: BackendImage
+        ) -> Iterator[Result[AzurePoolImageInfo, Failure]]:
+            yield Ok(
+                AzurePoolImageInfo(
+                    name=raw_image['urn'],
+                    id=raw_image['urn'],
+                    urn=raw_image['urn'],
+                    offer=raw_image['offer'],
+                    publisher=raw_image['publisher'],
+                    sku=raw_image['sku'],
+                    version=raw_image['version'],
+                    arch=_azure_arch_to_arch(raw_image['architecture']),
+                    boot=FlavorBoot(),
+                    ssh=PoolImageSSHInfo(),
+                    supports_kickstart=False,
+                    compatible=PoolImageCompatible(),
+                    # azure image list command doesn't show creation date
+                    created_at=None,
                 )
-            except KeyError as exc:
-                return Error(Failure.from_exc('malformed image description', exc, image_info=image))
+            )
 
-        res = []
-        for image_raw in raw_images:
-            r_image = _from_raw_image(image_raw)
-            if r_image.is_error:
-                return Error(
-                    Failure.from_failure(
-                        'Failed converting image data to a PoolImageInfo object', r_image.unwrap_error()
-                    )
-                )
-            res.append(r_image.unwrap())
-
-        return Ok(res)
+        return self._construct_pool_image_infos(self.logger, self._query_backend_images, _constructor)
 
     @override
     @rewrap_to_gluetool
