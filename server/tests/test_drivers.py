@@ -15,6 +15,7 @@ from gluetool.result import Error, Ok, Result
 import tft.artemis
 import tft.artemis.drivers
 import tft.artemis.drivers.localhost
+import tft.artemis.knobs
 from tft.artemis.drivers import vm_info_to_ip
 
 from . import MockPatcher
@@ -213,6 +214,135 @@ def test_driver_load_error(
     failure = r.unwrap_error()
 
     assert failure.message == 'dummy failure'
+
+
+def _mock_pool_records(mockpatch: MockPatcher, *records: tuple[str, str]) -> None:
+    mock_records = []
+
+    for poolname, drivername in records:
+        mock_record = MagicMock(name=f'Pool({poolname})<M>', driver=drivername, parameters={})
+        # `name` is consumed by `MagicMock` itself, set `poolname` explicitly.
+        mock_record.poolname = poolname
+
+        mock_records.append(mock_record)
+
+    mockpatch(tft.artemis.drivers.SafeQuery, 'all').return_value = Ok(mock_records)  # type: ignore[attr-defined]
+
+
+def test_driver_load_all_unknown_driver(
+    logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, mockpatch: MockPatcher
+) -> None:
+    _mock_pool_records(
+        mockpatch,
+        ('dummy-flasher', 'flasher'),
+        ('dummy-localhost', 'localhost'),
+    )
+
+    mockpatch(tft.artemis.knobs.KNOB_POOL_ENABLED, 'get_value').return_value = Ok(True)
+
+    mock_handle = mockpatch(tft.artemis.Failure, 'handle')
+
+    r_pools = tft.artemis.drivers.PoolDriver.load_all(logger, session)
+
+    assert r_pools.is_ok
+
+    pools = r_pools.unwrap()
+
+    assert [pool.poolname for pool in pools] == ['dummy-localhost']
+    assert isinstance(pools[0], tft.artemis.drivers.localhost.LocalhostDriver)
+
+    mock_handle.assert_called_once_with(logger, label='failed to load pool', poolname='dummy-flasher')
+
+
+def test_driver_load_all_failed_sanity(
+    logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, mockpatch: MockPatcher
+) -> None:
+    _mock_pool_records(mockpatch, ('dummy-localhost', 'localhost'))
+
+    mockpatch(tft.artemis.drivers.localhost.LocalhostDriver, 'sanity').return_value = Error(
+        tft.artemis.Failure('failed sanity')
+    )
+
+    mockpatch(tft.artemis.knobs.KNOB_POOL_ENABLED, 'get_value').return_value = Ok(True)
+
+    mock_handle = mockpatch(tft.artemis.Failure, 'handle')
+
+    r_pools = tft.artemis.drivers.PoolDriver.load_all(logger, session)
+
+    assert r_pools.is_ok
+    assert r_pools.unwrap() == []
+
+    mock_handle.assert_called_once_with(logger, label='failed to load pool', poolname='dummy-localhost')
+
+
+def test_driver_load_all_disabled_pool(
+    logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, mockpatch: MockPatcher
+) -> None:
+    _mock_pool_records(
+        mockpatch,
+        ('dummy-disabled-flasher', 'flasher'),
+        ('dummy-disabled-localhost', 'localhost'),
+        ('dummy-localhost', 'localhost'),
+    )
+
+    mockpatch(tft.artemis.knobs.KNOB_POOL_ENABLED, 'get_value').side_effect = lambda session, entityname: Ok(
+        entityname == 'dummy-localhost'
+    )
+
+    mock_pool = MagicMock(name='pool<M>')
+    mock_instantiate = mockpatch(tft.artemis.drivers.PoolDriver, '_instantiate')
+    mock_instantiate.return_value = Ok(mock_pool)
+
+    mock_handle = mockpatch(tft.artemis.Failure, 'handle')
+
+    r_pools = tft.artemis.drivers.PoolDriver.load_all(logger, session)
+
+    assert r_pools.is_ok
+    assert r_pools.unwrap() == [mock_pool]
+
+    mock_instantiate.assert_called_once_with(logger, 'localhost', 'dummy-localhost', {})
+    mock_handle.assert_not_called()
+
+
+def test_driver_load_all_enabled_check_error(
+    logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, mockpatch: MockPatcher
+) -> None:
+    _mock_pool_records(mockpatch, ('dummy-localhost', 'localhost'))
+
+    mock_failure = tft.artemis.Failure('dummy failure')
+    mockpatch(tft.artemis.knobs.KNOB_POOL_ENABLED, 'get_value').return_value = Error(mock_failure)
+
+    mock_instantiate = mockpatch(tft.artemis.drivers.PoolDriver, '_instantiate')
+
+    r_pools = tft.artemis.drivers.PoolDriver.load_all(logger, session)
+
+    assert r_pools.is_error
+    assert r_pools.unwrap_error() is mock_failure
+
+    mock_instantiate.assert_not_called()
+
+
+def test_driver_load_all_not_enabled_only(
+    logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, mockpatch: MockPatcher
+) -> None:
+    _mock_pool_records(
+        mockpatch,
+        ('dummy-disabled-flasher', 'flasher'),
+        ('dummy-disabled-localhost', 'localhost'),
+    )
+
+    mock_get_value = mockpatch(tft.artemis.knobs.KNOB_POOL_ENABLED, 'get_value')
+    mock_get_value.return_value = Ok(False)
+
+    mock_handle = mockpatch(tft.artemis.Failure, 'handle')
+
+    r_pools = tft.artemis.drivers.PoolDriver.load_all(logger, session, enabled_only=False)
+
+    assert r_pools.is_ok
+    assert [pool.poolname for pool in r_pools.unwrap()] == ['dummy-disabled-localhost']
+
+    mock_get_value.assert_not_called()
+    mock_handle.assert_called_once_with(logger, label='failed to load pool', poolname='dummy-disabled-flasher')
 
 
 @pytest.mark.parametrize(

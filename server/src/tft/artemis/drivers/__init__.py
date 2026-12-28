@@ -1706,15 +1706,9 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
         pools: list[PoolDriver[Any, Any]] = []
 
         for pool_record in r_pools.unwrap():
-            r_pool = PoolDriver._instantiate(logger, pool_record.driver, pool_record.poolname, pool_record.parameters)
-
-            if r_pool.is_error:
-                return Error(r_pool.unwrap_error())
-
-            pool = r_pool.unwrap()
-
+            # Check the knob before instantiating the driver, disabled pools are not supposed to be touched at all.
             if enabled_only is True:
-                r_enabled = pool.is_enabled(session)
+                r_enabled = KNOB_POOL_ENABLED.get_value(session=session, entityname=pool_record.poolname)
 
                 if r_enabled.is_error:
                     return Error(r_enabled.unwrap_error())
@@ -1722,7 +1716,15 @@ class PoolDriver(gluetool.log.LoggerMixin, Generic[ErrorCausesT, InstanceT]):
                 if r_enabled.unwrap() is not True:
                     continue
 
-            pools.append(pool)
+            r_pool = PoolDriver._instantiate(logger, pool_record.driver, pool_record.poolname, pool_record.parameters)
+
+            # One broken pool, e.g. a leftover record of a removed driver, must not prevent loading of other pools.
+            if r_pool.is_error:
+                r_pool.unwrap_error().handle(logger, label='failed to load pool', poolname=pool_record.poolname)
+
+                continue
+
+            pools.append(r_pool.unwrap())
 
         return Ok(pools)
 
