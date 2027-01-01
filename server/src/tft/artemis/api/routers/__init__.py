@@ -1187,7 +1187,7 @@ class CacheManager:
 
     def _get_pool(
         self, logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, poolname: str
-    ) -> PoolDriver[Any, Instance, Any, Any, Any]:
+    ) -> PoolDriver[Any, Instance, Any, Any, Any, Any, Any]:
         r_pool = PoolDriver.load_or_none(logger, session, poolname)
 
         if r_pool.is_error:

@@ -9,7 +9,7 @@ import operator
 import re
 import sys
 from collections.abc import Iterator
-from typing import Any, Optional, TypeAlias, Union, cast, override
+from typing import Any, Never, Optional, TypeAlias, Union, cast, override
 
 import glanceclient
 import glanceclient.v1.images
@@ -151,7 +151,6 @@ class OpenStackPoolResourcesIDs(PoolResourcesIDs):
 @dataclasses.dataclass
 class OpenStackInstance(Instance):
     status: str
-    created_at: datetime.datetime
 
     def __post_init__(self) -> None:
         self.status = self.status.lower()
@@ -174,23 +173,6 @@ class OpenStackInstance(Instance):
     @override
     def to_pool_resource_ids(self) -> OpenStackPoolResourcesIDs:
         return OpenStackPoolResourcesIDs(instance_id=self.id)
-
-    def serialize(self) -> dict[str, Any]:
-        serialized = super().serialize()
-
-        if self.created_at:
-            serialized['created_at'] = self.created_at.strftime(OPENSTACK_DATETIME_FORMAT)
-
-        return serialized
-
-    @classmethod
-    def unserialize(cls, serialized: dict[str, Any]) -> 'OpenStackInstance':
-        instance = super().unserialize(serialized)
-
-        if serialized['created_at']:
-            instance.created_at = datetime.datetime.strptime(serialized['created_at'], OPENSTACK_DATETIME_FORMAT)
-
-        return instance
 
 
 @dataclasses.dataclass
@@ -219,7 +201,10 @@ class OpenStackDriver(
         ConfigImageFilter,
         Flavor,
         novaclient.v2.flavors.Flavor,
-        Instance,
+        OpenStackInstance,
+        novaclient.v2.servers.Server,
+        # Spot instances not supported.
+        Never,
     ]
 ):
     drivername = 'openstack'
@@ -241,7 +226,7 @@ class OpenStackDriver(
             logger=logger,
             pool=self,
             resource_type='instance',
-            list_resources=self._query_backend_instances_by_guest_request,
+            list_resources=self._query_instances_by_guest_request,
             resource_name=self._render_instance_name,
             create_resource_request=self._create_instance_request,
             create_resource=self._create_instance,
@@ -286,49 +271,61 @@ class OpenStackDriver(
 
         return _Ok(r_flavors.unwrap())
 
-    def _query_backend_instances(
-        self, logger: gluetool.log.ContextAdapter
-    ) -> _Result[list[OpenStackInstance], Failure]:
+    @override
+    def _do_construct_instance_from_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        raw_instance: novaclient.v2.servers.Server,
+    ) -> _Result[OpenStackInstance, Failure]:
+        return _Ok(
+            OpenStackInstance(
+                id=raw_instance.id,
+                name=raw_instance.name,
+                status=raw_instance.status,
+                created_at=raw_instance.created,
+            )
+        )
+
+    @override
+    def _do_query_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[novaclient.v2.servers.Server, Failure]:
         r_nova = self._get_nova()
 
         if r_nova.is_error:
             return _Error(r_nova.unwrap_error())
 
-        try:
-            raw_instances = r_nova.unwrap().servers.list()
+        return _Ok(r_nova.unwrap().servers.get(instance_id))
 
-            return _Ok(
-                [
-                    OpenStackInstance(
-                        id=raw_instance.id,
-                        name=raw_instance.name,
-                        status=raw_instance.status,
-                        created_at=raw_instance.created,
-                    )
-                    for raw_instance in cast(list[novaclient.v2.servers.Server], raw_instances)
-                ]
-            )
+    @override
+    def _do_query_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[novaclient.v2.servers.Server], Failure]:
+        r_nova = self._get_nova()
 
-        except Exception as exc:
-            return _Error(Failure.from_exc('failed to fetch list of instances', exc))
+        if r_nova.is_error:
+            return _Error(r_nova.unwrap_error())
 
-    def _query_backend_instances_by_guest_request(
-        self, logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, guest_request: GuestRequest
-    ) -> _Result[list[OpenStackInstance], Failure]:
-        return (
-            _Result.do(
-                [instance for instance in instances if instance.name.startswith(expected_name)]
-                for instances in self._query_backend_instances(logger)
-                for expected_name in self._render_instance_name(session, guest_request)
-            )
-            .map(lambda instances: sorted(instances, key=lambda x: x.created_at))
-            .alt(
-                lambda failure: Failure.from_failure(
-                    'failed to list instances for a guest request',
-                    failure,
-                    guestname=guest_request.guestname,
-                )
-            )
+        return _Ok(list(r_nova.unwrap().servers.list()))
+
+    @override
+    def _do_query_backend_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[novaclient.v2.servers.Server], Failure]:
+        return _Result.do(
+            [instance for instance in instances if instance.name.startswith(expected_name)]
+            for instances in self._query_backend_reserved_instances(logger)
+            for expected_name in self._render_instance_name(session, guest_request)
         )
 
     def _create_instance_request(
@@ -370,8 +367,8 @@ class OpenStackDriver(
         instance_request.post_install_script = r_post_install_script.unwrap()
 
         r_flavor_tag = self._instance_flavor_tag
-        if r_flavor_tag.is_error:
-            return _Error(r_flavor_tag.unwrap_error())
+        if not is_successful(r_flavor_tag):
+            return _Error(r_flavor_tag.failure())
 
         r_tags = self.get_guest_tags(
             logger,

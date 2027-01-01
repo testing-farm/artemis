@@ -8,7 +8,7 @@ import re
 import string
 import threading
 from collections.abc import Iterator
-from typing import Any, Optional, TypeAlias, cast, override
+from typing import Any, Never, Optional, TypeAlias, cast, override
 
 import gluetool.log
 import google.api_core
@@ -142,7 +142,6 @@ class GCPPoolResourcesIDs(PoolResourcesIDs):
 @dataclasses.dataclass
 class GCPInstance(Instance):
     status: str
-    created_at: datetime.datetime
 
     def __post_init__(self) -> None:
         self.status = self.status.lower()
@@ -166,23 +165,6 @@ class GCPInstance(Instance):
     def to_pool_resource_ids(self) -> GCPPoolResourcesIDs:
         return GCPPoolResourcesIDs(instance_name=self.name)
 
-    def serialize(self) -> dict[str, Any]:
-        serialized = super().serialize()
-
-        if self.created_at:
-            serialized['created_at'] = self.created_at.strftime(GCP_DATETIME_FORMAT)
-
-        return serialized
-
-    @classmethod
-    def unserialize(cls, serialized: dict[str, Any]) -> 'GCPInstance':
-        instance = super().unserialize(serialized)
-
-        if serialized['created_at']:
-            instance.created_at = datetime.datetime.strptime(serialized['created_at'], GCP_DATETIME_FORMAT)
-
-        return instance
-
 
 @dataclasses.dataclass
 class InstanceCreationRequest(ResourceCreationRequest):
@@ -205,7 +187,10 @@ class GCPDriver(
         BaseConfigImageFilter,
         GCPFlavor,
         BackendFlavor,
-        Instance,
+        GCPInstance,
+        compute_v1.Instance,
+        # Spot instances not supported.
+        Never,
     ]
 ):
     drivername = 'gcp'
@@ -252,11 +237,11 @@ class GCPDriver(
         )
 
     @classmethod
-    def timestamp_to_datetime(cls, timestamp: str) -> Result[datetime.datetime, Failure]:
+    def timestamp_to_datetime(cls, timestamp: str) -> _Result[datetime.datetime, Failure]:
         try:
-            return Ok(datetime.datetime.strptime(timestamp, GCP_DATETIME_FORMAT))
+            return _Ok(datetime.datetime.strptime(timestamp, GCP_DATETIME_FORMAT))
         except Exception as exc:
-            return Error(
+            return _Error(
                 Failure.from_exc(
                     'failed to parse timestamp', exc, timestamp=timestamp, strptime_format=GCP_DATETIME_FORMAT
                 )
@@ -288,12 +273,12 @@ class GCPDriver(
             return Error(Failure.from_exc('The given imagename was not found.', exc, imagename=image_name))
 
         ssh_info = PoolImageSSHInfo(username='artemis')
-        ctime = self.timestamp_to_datetime(image_description.creation_timestamp)
-        if ctime.is_error:
+        r_ctime = self.timestamp_to_datetime(image_description.creation_timestamp)
+        if not is_successful(r_ctime):
             return Error(
                 Failure.from_failure(
                     'Could not parse image create timestamp',
-                    ctime.unwrap_error(),
+                    r_ctime.failure(),
                     image=image_description.self_link,
                     strptime_format=GCP_DATETIME_FORMAT,
                 )
@@ -307,7 +292,7 @@ class GCPDriver(
             ssh=ssh_info,
             supports_kickstart=False,
             compatible=PoolImageCompatible(),
-            created_at=ctime.unwrap(),
+            created_at=r_ctime.unwrap(),
         )
 
         return Ok(image_info)
@@ -324,58 +309,63 @@ class GCPDriver(
 
         return _Ok([compute_v1.types.MachineType.to_dict(flavor) for flavor in flavors])
 
-    def list_instances(self, logger: gluetool.log.ContextAdapter) -> Result[list[GCPInstance], Failure]:
-        project = self.pool_config['project']
-        zone = self.pool_config['zone']
-
-        try:
-            raw_instances = list(self._instances_client.list(project=project, zone=zone))
-        except Exception as exc:
-            return Error(Failure.from_exc('failed to list instances', exc))
-
-        res = []
-        for raw_instance in raw_instances:
-            r_created_at = self.timestamp_to_datetime(raw_instance.creation_timestamp)
-            if r_created_at.is_error:
-                return Error(
-                    Failure.from_failure(
-                        'Could not parse instance timestamp',
-                        r_created_at.unwrap_error(),
-                        instance=raw_instance.name,
-                    )
-                )
-
-            res.append(
-                GCPInstance(
-                    id=str(raw_instance.id),
-                    name=raw_instance.name,
-                    status=raw_instance.status,
-                    created_at=r_created_at.unwrap(),
-                )
+    @override
+    def _do_construct_instance_from_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        raw_instance: compute_v1.Instance,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[GCPInstance, Failure]:
+        return _Result.do(
+            GCPInstance(
+                id=str(raw_instance.id),
+                name=raw_instance.name,
+                status=raw_instance.status,
+                created_at=created_at,
             )
+            for created_at in self.timestamp_to_datetime(raw_instance.creation_timestamp)
+        )
 
-        return Ok(res)
+    @override
+    def _do_query_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[compute_v1.Instance, Failure]:
+        request = compute_v1.GetInstanceRequest(
+            instance=instance_id,
+            project=self.pool_config['project'],
+            zone=self.pool_config['zone'],
+        )
 
-    def _query_instances_by_guest_request(
-        self, logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, guest_request: GuestRequest
-    ) -> _Result[list[GCPInstance], Failure]:
-        r_instances_list = self.list_instances(logger)
-        if r_instances_list.is_error:
-            return _Error(Failure.from_failure('failed to list instances', r_instances_list.unwrap_error()))
+        return _Ok(self._instances_client.get(request=request))
 
-        r_expected_name = self._render_instance_name(session, guest_request)
-        if not is_successful(r_expected_name):
-            return _Error(Failure.from_failure('failed to get expected instance name', r_expected_name.failure()))
-        expected_name = r_expected_name.unwrap()
+    @override
+    def _do_query_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[compute_v1.Instance], Failure]:
+        return _Ok(
+            list(self._instances_client.list(project=self.pool_config['project'], zone=self.pool_config['zone']))
+        )
 
-        res = [instance for instance in r_instances_list.unwrap() if instance.name.startswith(expected_name)]
-
-        try:
-            res = sorted(res, key=lambda x: x.created_at)
-        except ValueError as exc:
-            return _Error(Failure.from_exc('Double check time format, could not convert time data', exc))
-
-        return _Ok(res)
+    @override
+    def _do_query_backend_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[compute_v1.Instance], Failure]:
+        return _Result.do(
+            [instance for instance in instances if instance.name.startswith(expected_name)]
+            for instances in self._query_backend_reserved_instances(logger)
+            for expected_name in self._render_instance_name(session, guest_request)
+        )
 
     @override
     def update_guest(
@@ -534,8 +524,8 @@ class GCPDriver(
         flavor = pairs[0][1]
 
         r_flavor_tag = self._instance_flavor_tag
-        if r_flavor_tag.is_error:
-            return _Error(r_flavor_tag.unwrap_error())
+        if not is_successful(r_flavor_tag):
+            return _Error(r_flavor_tag.failure())
 
         r_base_tags = self.get_guest_tags(
             logger, session, guest_request, extra_tags={r_flavor_tag.unwrap(): flavor.name}
@@ -674,12 +664,12 @@ class GCPDriver(
         def _constructor(
             logger: gluetool.log.ContextAdapter, raw_image: compute_v1.types.compute.Image
         ) -> Iterator[Result[PoolImageInfo, Failure]]:
-            created_at = self.timestamp_to_datetime(raw_image.creation_timestamp)
+            r_created_at = self.timestamp_to_datetime(raw_image.creation_timestamp)
 
-            if created_at.is_error:
+            if not is_successful(r_created_at):
                 yield Error(
                     Failure.from_failure(
-                        'Could not parse image create timestamp', created_at.unwrap_error(), image=raw_image.self_link
+                        'Could not parse image create timestamp', r_created_at.failure(), image=raw_image.self_link
                     )
                 )
 
@@ -695,7 +685,7 @@ class GCPDriver(
                     ssh=PoolImageSSHInfo(username='artemis'),
                     supports_kickstart=False,
                     compatible=PoolImageCompatible(),
-                    created_at=created_at.unwrap(),
+                    created_at=r_created_at.unwrap(),
                 )
             )
 

@@ -6,7 +6,7 @@ import datetime
 import functools
 import re
 from collections.abc import Iterator
-from typing import Any, Optional, TypeAlias, TypedDict, Union, cast, override
+from typing import Any, Never, Optional, TypeAlias, TypedDict, Union, cast, override
 
 import gluetool.log
 import gluetool.utils
@@ -200,7 +200,6 @@ class ResourceGroupCreationOutcome(ResourceCreationOutcome[ResourceGroup]):
 @dataclasses.dataclass
 class AzureInstance(Instance):
     status: str
-    created_at: datetime.datetime
     vm_id: str
     resource_group: ResourceGroup
 
@@ -225,23 +224,6 @@ class AzureInstance(Instance):
     @override
     def to_pool_resource_ids(self) -> AzurePoolResourcesIDs:
         return AzurePoolResourcesIDs(instance_id=self.id)
-
-    def serialize(self) -> dict[str, Any]:
-        serialized = super().serialize()
-
-        if self.created_at:
-            serialized['created_at'] = self.created_at.strftime(AZURE_DATETIME_FORMAT)
-
-        return serialized
-
-    @classmethod
-    def unserialize(cls, serialized: dict[str, Any]) -> 'AzureInstance':
-        instance = super().unserialize(serialized)
-
-        if serialized['created_at']:
-            instance.created_at = datetime.datetime.strptime(serialized['created_at'], AZURE_DATETIME_FORMAT)
-
-        return instance
 
 
 @dataclasses.dataclass
@@ -354,6 +336,9 @@ class AzureDriver(
         AzureFlavor,
         BackendFlavor,
         AzureInstance,
+        BackendInstance,
+        # Spot instances not supported.
+        Never,
     ]
 ):
     drivername = 'azure'
@@ -406,16 +391,16 @@ class AzureDriver(
     @classmethod
     def timestamp_to_datetime(
         cls, timestamp: str, ts_format: str = AZURE_DATETIME_FORMAT
-    ) -> Result[datetime.datetime, Failure]:
+    ) -> _Result[datetime.datetime, Failure]:
         try:
-            return Ok(datetime.datetime.strptime(timestamp, ts_format))
+            return _Ok(datetime.datetime.strptime(timestamp, ts_format))
         except ValueError as err:
             # Sometimes timestamps appear in a different format
             if ts_format != AZURE_DATETIME_FORMAT_FALLBACK:
                 # Truncate a 7+ digit fraction to 6, otherwise the %f format won't match it
                 truncated_timestamp = AZURE_DATETIME_FALLBACK_FRACTION_PATTERN.sub(r'\1', timestamp)
                 return cls.timestamp_to_datetime(truncated_timestamp, AZURE_DATETIME_FORMAT_FALLBACK)
-            return Error(
+            return _Error(
                 Failure.from_exc(
                     'failed to parse timestamp with fallback format',
                     err,
@@ -425,7 +410,7 @@ class AzureDriver(
             )
 
         except Exception as exc:
-            return Error(
+            return _Error(
                 Failure.from_exc('failed to parse timestamp', exc, timestamp=timestamp, strptime_format=ts_format)
             )
 
@@ -755,8 +740,8 @@ class AzureDriver(
 
         # Pass tags
         r_flavor_tag = self._instance_flavor_tag
-        if r_flavor_tag.is_error:
-            return _Error(r_flavor_tag.unwrap_error())
+        if not is_successful(r_flavor_tag):
+            return _Error(r_flavor_tag.failure())
 
         r_base_tags = self.get_guest_tags(
             logger,
@@ -777,72 +762,6 @@ class AzureDriver(
 
     def _is_resource_group_shared(self, resource_group_name: str) -> bool:
         return bool(resource_group_name.lower() == self.pool_config.get('guest-resource-group', '').lower())
-
-    def list_instances(self, logger: gluetool.log.ContextAdapter) -> Result[list[AzureInstance], Failure]:
-        with AzureSession(logger, self) as session:
-            list_cmd = ['vm', 'list']
-            if self.pool_config.get('guest-resource-group'):
-                list_cmd += ['--resource-group', self.pool_config['guest-resource-group']]
-            r_instances_list = session.run(logger, list_cmd, commandname='az.vm-list')
-
-            if r_instances_list.is_error:
-                return Error(Failure.from_failure('failed to list instances', r_instances_list.unwrap_error()))
-            res = []
-            for instance in cast(list[dict[str, Any]], r_instances_list.unwrap()):
-                created_at = self.timestamp_to_datetime(instance['timeCreated'])
-                if created_at.is_error:
-                    return Error(
-                        Failure.from_failure(
-                            'Could not parse instance timestamp',
-                            created_at.unwrap_error(),
-                            instance=instance['id'],
-                        )
-                    )
-
-                res.append(
-                    AzureInstance(
-                        id=instance['id'],
-                        vm_id=instance['vmId'],
-                        name=instance['name'],
-                        created_at=created_at.unwrap(),
-                        status=instance['provisioningState'],
-                        resource_group=ResourceGroup(
-                            name=instance['resourceGroup'],
-                            is_shared=self._is_resource_group_shared(instance['resourceGroup']),
-                        ),
-                    )
-                )
-
-            return Ok(res)
-
-    # XXX FIXME Should be imho moved to FlavorBasedDriver class
-    def _query_instances_by_guest_request(
-        self, logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, guest_request: GuestRequest
-    ) -> _Result[list[AzureInstance], Failure]:
-        """
-        Fetch list of instances for a given guest request from the backend infrastructure.
-
-        :returns: list of instances, sorted by their time of creation, from the newest to the oldest.
-        """
-
-        r_instances_list = self.list_instances(logger)
-        if r_instances_list.is_error:
-            return _Error(Failure.from_failure('failed to list instances', r_instances_list.unwrap_error()))
-
-        # Let's get expected name to match against
-        r_expected_name = self._render_instance_name(session, guest_request)
-        if not is_successful(r_expected_name):
-            return _Error(Failure.from_failure('failed to get expected instance name', r_expected_name.failure()))
-        expected_name = r_expected_name.unwrap()
-
-        res = [instance for instance in r_instances_list.unwrap() if instance.name.startswith(expected_name)]
-
-        try:
-            res = sorted(res, key=lambda x: x.created_at)
-        except ValueError as exc:
-            return _Error(Failure.from_exc('Double check time format, could not convert time data', exc))
-
-        return _Ok(res)
 
     @property
     def use_public_ip(self) -> bool:
@@ -990,7 +909,7 @@ class AzureDriver(
         if not pool_data.instance_id:
             return Error(Failure('cannot update guest without instance ID'))
 
-        r_output = self._query_backend_instance(logger, pool_data.instance_id)
+        r_output = self._query_backend_reserved_instance(logger, pool_data.instance_id)
 
         if not is_successful(r_output):
             return Error(Failure.from_failure('no such instance', r_output.failure()))
@@ -1096,8 +1015,34 @@ class AzureDriver(
 
         return self.dispatch_resource_cleanup(logger, transaction, *resource_ids, guest_request=guest_request)
 
-    def _query_backend_instance(
-        self, logger: gluetool.log.ContextAdapter, instance_id: str
+    @override
+    def _do_construct_instance_from_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        raw_instance: BackendInstance,
+    ) -> _Result[AzureInstance, Failure]:
+        return _Result.do(
+            AzureInstance(
+                id=raw_instance['id'],
+                vm_id=raw_instance['vmId'],
+                name=raw_instance['name'],
+                created_at=created_at,
+                status=raw_instance['provisioningState'],
+                resource_group=ResourceGroup(
+                    name=raw_instance['resourceGroup'],
+                    is_shared=self._is_resource_group_shared(raw_instance['resourceGroup']),
+                ),
+            )
+            for created_at in self.timestamp_to_datetime(raw_instance['timeCreated'])
+        )
+
+    @override
+    def _do_query_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
     ) -> _Result[BackendInstance, Failure]:
         with AzureSession(logger, self) as session:
             r_output = session.run(logger, ['vm', 'show', '-d', '--ids', instance_id], commandname='az.vm-show')
@@ -1105,6 +1050,45 @@ class AzureDriver(
         if r_output.is_error:
             return _Error(Failure.from_failure('failed to fetch instance information', r_output.unwrap_error()))
         return _Ok(cast(BackendInstance, r_output.unwrap()))
+
+    @override
+    def _do_query_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstance], Failure]:
+        with AzureSession(logger, self) as session:
+            list_cmd = ['vm', 'list']
+
+            if self.pool_config.get('guest-resource-group'):
+                list_cmd += ['--resource-group', self.pool_config['guest-resource-group']]
+
+            r_raw_instances = session.run(logger, list_cmd, commandname='az.vm-list')
+
+            if r_raw_instances.is_error:
+                return _Error(Failure.from_failure('failed to list instances', r_raw_instances.unwrap_error()))
+
+            return _Ok(cast(list[BackendInstance], r_raw_instances.unwrap()))
+
+    @override
+    def _do_query_backend_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendInstance], Failure]:
+        return _Result.do(
+            [instance for instance in instances if instance['name'].startswith(expected_name)]
+            for instances in self._query_backend_reserved_instances(logger)
+            for expected_name in self._render_instance_name(session, guest_request)
+        ).alt(
+            lambda failure: Failure.from_failure(
+                'failed to list reserved instances for a guest request',
+                failure,
+                guestname=guest_request.guestname,
+            )
+        )
 
     def fetch_pool_resources_metrics(
         self, logger: gluetool.log.ContextAdapter

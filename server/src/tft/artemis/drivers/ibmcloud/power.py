@@ -194,8 +194,8 @@ class IBMCloudPowerDriver(
         IBMCloudPowerPoolImageInfo,
         BackendImage,
         BaseConfigImageFilter,
-        BackendInstance,
         IBMCloudPowerInstance,
+        BackendInstance,
         None,
     ]
 ):
@@ -261,12 +261,12 @@ class IBMCloudPowerDriver(
             if arch == 'ppc64':
                 arch = 'ppc64le' if raw_image['specifications']['endianness'] == 'little-endian' else 'ppc64'
 
-            created_at = self.timestamp_to_datetime(raw_image['creationDate'])
+            r_created_at = self.timestamp_to_datetime(raw_image['creationDate'])
 
-            if created_at.is_error:
+            if not is_successful(r_created_at):
                 yield Error(
                     Failure.from_failure(
-                        'Could not parse image create timestamp', created_at.unwrap_error(), image=raw_image['imageID']
+                        'Could not parse image create timestamp', r_created_at.failure(), image=raw_image['imageID']
                     )
                 )
 
@@ -282,7 +282,7 @@ class IBMCloudPowerDriver(
                     ssh=PoolImageSSHInfo(),
                     supports_kickstart=False,
                     compatible=PoolImageCompatible(),
-                    created_at=created_at.unwrap(),
+                    created_at=r_created_at.unwrap(),
                 )
             )
 
@@ -302,42 +302,39 @@ class IBMCloudPowerDriver(
 
         with IBMCloudPowerSession(logger, self) as session:
             # Resource usage - instances and flavors
-            def _fetch_instances(logger: gluetool.log.ContextAdapter) -> Result[list[dict[str, Any]], Failure]:
-                r_list_instances = self.list_instances(logger)
-                if r_list_instances.is_error:
-                    return Error(Failure.from_failure('Could not list instances', r_list_instances.unwrap_error()))
+            def _fetch_instances(logger: gluetool.log.ContextAdapter) -> Result[list[BackendInstance], Failure]:
+                r_backend_instances = self._query_backend_instances_sessionless(logger, session=session)
 
-                raw_instances: list[dict[str, Any]] = []
+                if not is_successful(r_backend_instances):
+                    return Error(r_backend_instances.failure())
 
-                for raw_instance_entry in r_list_instances.unwrap():
+                backend_instances: list[BackendInstance] = []
+
+                for backend_instance in r_backend_instances.unwrap():
                     # To get network details need to additionally get instance details
-                    r_instance = self._query_backend_instance_sessionless(logger, raw_instance_entry.id, session)
+                    r_backend_instance = self._query_backend_instance_sessionless(
+                        logger, backend_instance['id'], session=session
+                    )
 
-                    if not is_successful(r_instance):
-                        return Error(
-                            Failure.from_failure(
-                                'Could not get instance details',
-                                r_instance.failure(),
-                                raw_instance_entry=raw_instance_entry,
-                            )
-                        )
+                    if not is_successful(r_backend_instance):
+                        return Error(r_backend_instance.failure())
 
-                    raw_instance = r_instance.unwrap()
+                    backend_instance = r_backend_instance.unwrap()
 
                     # Error instances carry no network information, so they would be dropped by the
                     # pool-network filter below. Let's account for them here and skip any further processing, they
                     # should not be counted towards used resources anyway.
-                    if raw_instance.get('status', '').lower() == 'error':
-                        resources.usage.inc_instances(raw_instance.get('status'))
+                    if backend_instance.get('status', '').lower() == 'error':
+                        resources.usage.inc_instances(backend_instance.get('status'))
                         continue
 
                     # Filter out instances not on pool network.
-                    if subnet_id not in raw_instance['networkIDs']:
+                    if subnet_id not in backend_instance['networkIDs']:
                         continue
 
-                    raw_instances.append(raw_instance)
+                    backend_instances.append(backend_instance)
 
-                return Ok(raw_instances)
+                return Ok(backend_instances)
 
             r_instances_with_flavors = self.get_instances_with_flavor_tags_names(logger, 'pvm-instance')
 
@@ -453,12 +450,12 @@ class IBMCloudPowerDriver(
             return _Error(Failure.from_failure('Instance creation failed', r_instance_create.unwrap_error()))
 
         instance = cast(list[dict[str, Any]], r_instance_create.unwrap())[0]
-        created_at = self.timestamp_to_datetime(instance['creationDate'])
-        if created_at.is_error:
+        r_created_at = self.timestamp_to_datetime(instance['creationDate'])
+        if not is_successful(r_created_at):
             return _Error(
                 Failure.from_failure(
                     'Could not parse instance create timestamp',
-                    created_at.unwrap_error(),
+                    r_created_at.failure(),
                     instance_id=instance['pvmInstanceID'],
                 )
             )
@@ -469,7 +466,7 @@ class IBMCloudPowerDriver(
                     id=instance['pvmInstanceID'],
                     name=instance['serverName'],
                     status=instance['status'],
-                    created_at=created_at.unwrap(),
+                    created_at=r_created_at.unwrap(),
                 ),
                 flavor=instance_request.flavor,
                 image=instance_request.image,
@@ -490,7 +487,7 @@ class IBMCloudPowerDriver(
         if not instance_id:
             return Error(Failure('Need an instance id to fetch any information about a guest'))
 
-        r_instance = self._query_backend_instance(logger, instance_id, include_tags=True)
+        r_instance = self._query_backend_reserved_instance(logger, instance_id, include_tags=True)
 
         if not is_successful(r_instance):
             return Error(Failure.from_failure('no such instance', r_instance.failure()))
@@ -507,8 +504,8 @@ class IBMCloudPowerDriver(
         logger.info(f'current instance status {pool_data.instance_id}:{status}')
 
         r_flavor_tag = self._instance_flavor_tag
-        if r_flavor_tag.is_error:
-            return Error(r_flavor_tag.unwrap_error())
+        if not is_successful(r_flavor_tag):
+            return Error(r_flavor_tag.failure())
 
         r_tags = self.get_guest_tags(
             logger,
@@ -584,36 +581,46 @@ class IBMCloudPowerDriver(
             )
         )
 
+    @override
+    def _do_construct_instance_from_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instance: BackendInstance,
+    ) -> _Result[IBMCloudPowerInstance, Failure]:
+        return _Result.do(
+            IBMCloudPowerInstance(
+                id=backend_instance['id'],
+                name=backend_instance['name'],
+                created_at=created_at,
+                status=backend_instance['status'],
+            )
+            for created_at in self.timestamp_to_datetime(backend_instance['creationDate'])
+        )
+
     # Note: the output of this method matches what `pi instance get` returns. In general, `instance get` and
     # `instance list` differ in the output structure significantly, this method may not fit all use cases it
     # fits in other drivers. Be careful when using it.
-    @override
-    def _query_backend_instance(
-        self, logger: gluetool.log.ContextAdapter, instance_id: str, *, include_tags: bool = False
-    ) -> _Result[BackendInstance, Failure]:
-        with IBMCloudPowerSession(logger, self) as session:
-            return self._query_backend_instance_sessionless(logger, instance_id, session, include_tags=include_tags)
 
     # Issues the actual `pi instance get` call but does not create an ibmcloud cli session.
     # To be used with an already secured cli session directory.
-    def _query_backend_instance_sessionless(
+    def _do_query_backend_instance_sessionless(
         self,
         logger: gluetool.log.ContextAdapter,
         instance_id: str,
-        session: CLISessionPermanentDir,
         *,
+        session: CLISessionPermanentDir,
         include_tags: bool = False,
     ) -> _Result[BackendInstance, Failure]:
-        res: BackendInstance = {}
-
-        r_instance_info = session.run(
+        r_backend_instance = session.run(
             logger, ['pi', 'instance', 'get', instance_id, '--json'], commandname='ibmcloud.pi.vm-show'
         )
 
-        if r_instance_info.is_error:
-            return _Error(Failure.from_failure('failed to fetch instance information', r_instance_info.unwrap_error()))
+        if r_backend_instance.is_error:
+            return _Error(
+                Failure.from_failure('failed to fetch instance information', r_backend_instance.unwrap_error())
+            )
 
-        res = cast(dict[str, Any], r_instance_info.unwrap())
+        backend_instance = cast(BackendInstance, r_backend_instance.unwrap())
 
         if include_tags:
             # Now send another request to resource api to retrieve tags information
@@ -624,42 +631,96 @@ class IBMCloudPowerDriver(
                     Failure.from_failure('failed to fetch resource tags information', r_resource_tags.unwrap_error())
                 )
 
-            res['tags'] = r_resource_tags.unwrap()
+            backend_instance['tags'] = r_resource_tags.unwrap()
 
-        return _Ok(res)
+        return _Ok(backend_instance)
 
-    @override
-    def list_instances(self, logger: gluetool.log.ContextAdapter) -> Result[list[IBMCloudPowerInstance], Failure]:
-        with IBMCloudPowerSession(logger, self) as session:
-            r_instances_list = session.run(
-                logger, ['pi', 'instance', 'list', '--json'], commandname='ibmcloud.pi.vm-list'
+    def _query_backend_instance_sessionless(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        session: CLISessionPermanentDir,
+        include_tags: bool = False,
+    ) -> _Result[BackendInstance, Failure]:
+        try:
+            return self._do_query_backend_instance_sessionless(
+                logger, instance_id=instance_id, session=session, include_tags=include_tags
             )
 
-            if r_instances_list.is_error:
-                return Error(Failure.from_failure('failed to list instances', r_instances_list.unwrap_error()))
+        except Exception as exc:
+            return _Error(Failure.from_exc('could not query backend instance infos', exc))
 
-            res = []
-            for instance in cast(dict[str, Any], r_instances_list.unwrap())['pvmInstances']:
-                created_at = self.timestamp_to_datetime(instance['creationDate'])
-                if created_at.is_error:
-                    return Error(
-                        Failure.from_failure(
-                            'Could not parse instance timestamp',
-                            created_at.unwrap_error(),
-                            instance=instance['id'],
-                        )
-                    )
+    @override
+    def _do_query_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[BackendInstance, Failure]:
+        with IBMCloudPowerSession(logger, self) as session:
+            return self._do_query_backend_instance_sessionless(
+                logger, instance_id, session=session, include_tags=include_tags
+            )
 
-                res.append(
-                    IBMCloudPowerInstance(
-                        id=instance['id'],
-                        name=instance['name'],
-                        created_at=created_at.unwrap(),
-                        status=instance['status'],
-                    )
-                )
+    def _do_query_backend_instances_sessionless(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        session: CLISessionPermanentDir,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstance], Failure]:
+        r_backend_instances = session.run(
+            logger, ['pi', 'instance', 'list', '--json'], commandname='ibmcloud.instance-list'
+        )
 
-            return Ok(res)
+        if r_backend_instances.is_error:
+            return _Error(Failure.from_failure('failed to list instances', r_backend_instances.unwrap_error()))
+
+        return _Ok(cast(list[BackendInstance], cast(dict[str, Any], r_backend_instances.unwrap())['pvmInstances']))
+
+    def _query_backend_instances_sessionless(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        session: CLISessionPermanentDir,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstance], Failure]:
+        try:
+            return self._do_query_backend_instances_sessionless(logger, session=session, include_tags=include_tags)
+
+        except Exception as exc:
+            return _Error(Failure.from_exc('could not query backend instance infos', exc))
+
+    @override
+    def _do_query_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstance], Failure]:
+        with IBMCloudPowerSession(logger, self) as session:
+            return self._do_query_backend_instances_sessionless(logger, session=session, include_tags=include_tags)
+
+    @override
+    def _do_query_backend_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendInstance], Failure]:
+        return _Result.do(
+            [instance for instance in instances if instance['name'].startswith(expected_name)]
+            for instances in self._query_backend_reserved_instances(logger)
+            for expected_name in self._render_instance_name(session, guest_request)
+        ).alt(
+            lambda failure: Failure.from_failure(
+                'failed to list reserved instances for a guest request',
+                failure,
+                guestname=guest_request.guestname,
+            )
+        )
 
     @override
     def release_guest(

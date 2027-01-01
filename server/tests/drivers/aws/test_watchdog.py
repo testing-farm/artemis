@@ -98,7 +98,7 @@ def test_aws_guest_watchdog(
     )
     monkeypatch.setattr(
         tft.artemis.drivers.aws.AWSDriver,
-        '_describe_spot_instance',
+        '_do_query_backend_spot_instance',
         MagicMock(return_value=Ok({'State': state, 'Status': {'Code': code, 'Message': ''}})),
     )
     monkeypatch.setattr(guest_request, 'log_error_event', MagicMock())

@@ -181,8 +181,8 @@ class IBMCloudVPCDriver(
         IBMCloudVPCPoolImageInfo,
         BackendImage,
         ConfigImageFilter,
-        BackendInstance,
         IBMCloudVPCInstance,
+        BackendInstance,
         BackendFlavor,
     ]
 ):
@@ -323,12 +323,12 @@ class IBMCloudVPCDriver(
         def _constructor(
             logger: gluetool.log.ContextAdapter, raw_image: BackendImage
         ) -> Iterator[Result[IBMCloudVPCPoolImageInfo, Failure]]:
-            created_at = self.timestamp_to_datetime(raw_image['created_at'])
+            r_created_at = self.timestamp_to_datetime(raw_image['created_at'])
 
-            if created_at.is_error:
+            if not is_successful(r_created_at):
                 yield Error(
                     Failure.from_failure(
-                        'Could not parse image create timestamp', created_at.unwrap_error(), image=raw_image['id']
+                        'Could not parse image create timestamp', r_created_at.failure(), image=raw_image['id']
                     )
                 )
 
@@ -347,7 +347,7 @@ class IBMCloudVPCDriver(
                     ssh=PoolImageSSHInfo(),
                     supports_kickstart=False,
                     compatible=PoolImageCompatible(),
-                    created_at=created_at.unwrap(),
+                    created_at=r_created_at.unwrap(),
                 )
             )
 
@@ -367,20 +367,18 @@ class IBMCloudVPCDriver(
 
         with IBMCloudSession(logger, self) as session:
             # Resource usage - instances and flavors
-            def _fetch_instances(logger: gluetool.log.ContextAdapter) -> Result[list[dict[str, Any]], Failure]:
-                r_list_instances = session.run(
-                    logger, ['is', 'instances', '--json'], commandname='ibmcloud.is.instances-list'
-                )
+            def _fetch_instances(logger: gluetool.log.ContextAdapter) -> Result[list[BackendInstance], Failure]:
+                r_backend_instances = self._query_backend_instances_sessionless(logger, session=session)
 
-                if r_list_instances.is_error:
-                    return Error(Failure.from_failure('Could not list instances', r_list_instances.unwrap_error()))
+                if not is_successful(r_backend_instances):
+                    return Error(r_backend_instances.failure())
 
                 return Ok(
                     [
-                        raw_instance
-                        for raw_instance in cast(list[dict[str, Any]], r_list_instances.unwrap())
+                        backend_instance
+                        for backend_instance in r_backend_instances.unwrap()
                         if subnet_id
-                        in [nics.get('subnet', {}).get('id') for nics in raw_instance.get('network_interfaces', [])]
+                        in [nics.get('subnet', {}).get('id') for nics in backend_instance.get('network_interfaces', [])]
                     ]
                 )
 
@@ -448,37 +446,6 @@ class IBMCloudVPCDriver(
             )
 
         return Ok(resources)
-
-    @override
-    def list_instances(self, logger: gluetool.log.ContextAdapter) -> Result[list[IBMCloudVPCInstance], Failure]:
-        with IBMCloudSession(logger, self) as session:
-            r_instances_list = session.run(logger, ['is', 'instances', '--json'], commandname='ibmcloud.is.vm-list')
-
-            if r_instances_list.is_error:
-                return Error(Failure.from_failure('failed to list instances', r_instances_list.unwrap_error()))
-
-            res = []
-            for instance in cast(list[dict[str, Any]], r_instances_list.unwrap()):
-                created_at = self.timestamp_to_datetime(instance['created_at'])
-                if created_at.is_error:
-                    return Error(
-                        Failure.from_failure(
-                            'Could not parse instance timestamp',
-                            created_at.unwrap_error(),
-                            instance=instance['id'],
-                        )
-                    )
-
-                res.append(
-                    IBMCloudVPCInstance(
-                        id=instance['id'],
-                        name=instance['name'],
-                        created_at=created_at.unwrap(),
-                        status=instance['status'],
-                    )
-                )
-
-            return Ok(res)
 
     @override
     def _create_instance(
@@ -555,11 +522,11 @@ class IBMCloudVPCDriver(
             return _Error(Failure.from_failure('Instance creation failed', r_instance_create.unwrap_error()))
 
         instance = cast(dict[str, Any], r_instance_create.unwrap())
-        created_at = self.timestamp_to_datetime(instance['created_at'])
-        if created_at.is_error:
+        r_created_at = self.timestamp_to_datetime(instance['created_at'])
+        if not is_successful(r_created_at):
             return _Error(
                 Failure.from_failure(
-                    'Could not parse instance create timestamp', created_at.unwrap_error(), instance=instance['id']
+                    'Could not parse instance create timestamp', r_created_at.failure(), instance=instance['id']
                 )
             )
 
@@ -569,7 +536,7 @@ class IBMCloudVPCDriver(
                     id=instance['id'],
                     name=instance['name'],
                     status=instance['status'],
-                    created_at=created_at.unwrap(),
+                    created_at=r_created_at.unwrap(),
                 ),
                 flavor=instance_request.flavor,
                 image=instance_request.image,
@@ -577,22 +544,40 @@ class IBMCloudVPCDriver(
         )
 
     @override
-    def _query_backend_instance(
-        self, logger: gluetool.log.ContextAdapter, instance_id: str, *, include_tags: bool = False
-    ) -> _Result[BackendInstance, Failure]:
-        res: BackendInstance = {}
+    def _do_construct_instance_from_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instance: BackendInstance,
+    ) -> _Result[IBMCloudVPCInstance, Failure]:
+        return _Result.do(
+            IBMCloudVPCInstance(
+                id=backend_instance['id'],
+                name=backend_instance['name'],
+                created_at=created_at,
+                status=backend_instance['status'],
+            )
+            for created_at in self.timestamp_to_datetime(backend_instance['created_at'])
+        )
 
+    @override
+    def _do_query_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[BackendInstance, Failure]:
         with IBMCloudSession(logger, self) as session:
-            r_instance_info = session.run(
+            r_backend_instance = session.run(
                 logger, ['is', 'instance', instance_id, '--output', 'json'], commandname='ibmcloud.vm-show'
             )
 
-            if r_instance_info.is_error:
+            if r_backend_instance.is_error:
                 return _Error(
-                    Failure.from_failure('failed to fetch instance information', r_instance_info.unwrap_error())
+                    Failure.from_failure('failed to fetch instance information', r_backend_instance.unwrap_error())
                 )
 
-            res = cast(dict[str, Any], r_instance_info.unwrap())
+            backend_instance = cast(BackendInstance, r_backend_instance.unwrap())
 
             if include_tags:
                 # Now send another request to resource api to retrieve tags information
@@ -606,9 +591,89 @@ class IBMCloudVPCDriver(
                         )
                     )
 
-                res['tags'] = r_resource_tags.unwrap()
+                backend_instance['tags'] = r_resource_tags.unwrap()
 
-        return _Ok(res)
+            return _Ok(backend_instance)
+
+    def _do_query_backend_instances_sessionless(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        session: IBMCloudSession,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstance], Failure]:
+        r_backend_instances = session.run(
+            logger, ['is', 'instances', '--json'], commandname='ibmcloud.is.instances-list'
+        )
+
+        if r_backend_instances.is_error:
+            return _Error(Failure.from_failure('failed to list instances', r_backend_instances.unwrap_error()))
+
+        backend_instances = cast(list[BackendInstance], r_backend_instances.unwrap())
+
+        if not include_tags:
+            return _Ok(backend_instances)
+
+        # Now send another request to resource api to retrieve tags information
+        # Make sure a proper resource filter is used, name != id != crn
+        for backend_instance in backend_instances:
+            r_resource_tags = self.get_resource_tags(logger, f'resource_id:{backend_instance["id"]}')
+
+            if r_resource_tags.is_error:
+                return _Error(
+                    Failure.from_failure('failed to fetch resource tags information', r_resource_tags.unwrap_error())
+                )
+
+            backend_instance['tags'] = r_resource_tags.unwrap()
+
+        return _Ok(backend_instances)
+
+    @override
+    def _do_query_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstance], Failure]:
+        with IBMCloudSession(logger, self) as session:
+            return self._do_query_backend_instances_sessionless(logger, session=session, include_tags=include_tags)
+
+    @override
+    def _do_query_backend_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendInstance], Failure]:
+        return _Result.do(
+            [instance for instance in instances if instance['name'].startswith(expected_name)]
+            for instances in self._query_backend_reserved_instances(logger)
+            for expected_name in self._render_instance_name(session, guest_request)
+        ).alt(
+            lambda failure: Failure.from_failure(
+                'failed to list reserved instances for a guest request',
+                failure,
+                guestname=guest_request.guestname,
+            )
+        )
+
+    def _query_backend_instances_sessionless(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        session: IBMCloudSession,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstance], Failure]:
+        try:
+            return self._do_query_backend_instances_sessionless(logger, session=session, include_tags=include_tags)
+
+        except Exception as exc:
+            return _Error(
+                Failure.from_exc(
+                    'could not query backend instances',
+                    exc,
+                )
+            )
 
     @override
     def update_guest(
@@ -624,7 +689,7 @@ class IBMCloudVPCDriver(
         if not instance_id:
             return Error(Failure('Need an instance ID to fetch any information about a guest'))
 
-        r_output = self._query_backend_instance(logger, instance_id, include_tags=True)
+        r_output = self._query_backend_reserved_instance(logger, instance_id, include_tags=True)
 
         if not is_successful(r_output):
             return Error(Failure.from_failure('no such instance', r_output.failure()))
@@ -638,8 +703,8 @@ class IBMCloudVPCDriver(
         instance_name = instance_details['name']
 
         r_flavor_tag = self._instance_flavor_tag
-        if r_flavor_tag.is_error:
-            return Error(r_flavor_tag.unwrap_error())
+        if not is_successful(r_flavor_tag):
+            return Error(r_flavor_tag.failure())
 
         r_tags = self.get_guest_tags(
             logger,

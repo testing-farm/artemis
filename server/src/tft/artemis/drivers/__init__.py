@@ -1,6 +1,42 @@
 # Copyright Contributors to the Testing Farm project.
 # SPDX-License-Identifier: Apache-2.0
 
+"""
+Instances
+=========
+
+There are several kinds of instance representations:
+
+* "internal" vs "backend" - the internal is modeled by the :py:class:`Instance` and its subclasses, the backend one is
+  represented by whatever objects the driver and its tooling needs, from a simple dictionary emitted by a CLI tool, or
+  classes provided by a 3rd party library used to access the backend.
+* "reserved" vs "spot" - the reserved instances are the on-demand, persistent instances: once provisioned, they stay
+  provisioned. On the other hand, spot instances are destined for the short, quick work, and usually the backend can
+  and will take them away when resources get low, or when other user shows they were willing to pay more.
+
+Backend primitives
+==================
+
+The following methods the driver needs to implement to provide the basic integration between the driver
+and its backend infrastructure:
+
+* ``_do_construct_instance_from_backend_reserved_instance`` - turn a backend reserved instance representation into
+  internal instance representation.
+* ``_do_construct_instance_from_backend_spot_instance`` - turn a backend spot instance representation into internal
+  instance representation.
+* ``_do_query_backend_reserved_instance`` - fetch backend representation of the given reserved instance.
+* ``_do_query_backend_reserved_instances`` - fetch backend representation of all reserved instances.
+* ``_do_query_backend_spot_instance`` - fetch backend representation of the given spot instance.
+* ``_do_query_backend_spot_instances`` - fetch backend representation of all spot instances.
+* ``_do_query_backend_reserved_instances_by_guest_request`` - fetch backend representation of all reserved instances
+  corresponding to the given guest request.
+* ``_do_query_backend_spot_instances_by_guest_request`` - fetch backend representation of all spot instances
+  corresponding to the given guest request.
+
+There are other methods, together comprising the instance-related driver API, but the rest provides default
+implementations the drivers can override, but rarely would need to.
+"""
+
 import abc
 import contextlib
 import dataclasses
@@ -1614,12 +1650,26 @@ def render_tags(
 
 InstanceT = TypeVar('InstanceT', bound='Instance', covariant=True)  # noqa: PLC0105
 
+#: Represents a type of backend instance representation. It may be a data type based on JSON CLI output, or classes
+#: provided by 3rd party backend library, but in every case its structure is not defined by Artemis.
+#:
+#: Backend counterpart of our :py:class:`tft.artemis.drivers.Instance`, and a sibling of
+#: :py:class:`tft.artemis.drivers.BackendSpotInstanceT`.
+BackendInstanceT = TypeVar('BackendInstanceT')
+
+
+#: Represents a type of backend spot instance representation. It may be a data type based on JSON CLI output, or classes
+#: provided by 3rd party backend library, but in every case its structure is not defined by Artemis.
+#:
+#: Backend counterpart of our :py:class:`tft.artemis.drivers.Instance`, and a sibling of
+#: :py:class:`tft.artemis.drivers.BackendInstanceT`.
+BackendSpotInstanceT = TypeVar('BackendSpotInstanceT')
 
 #: A type representing any driver, with no specification of its components.
-AnyPoolDriver: TypeAlias = 'PoolDriver[Any, Any, Any, Any, Any]'
+AnyPoolDriver: TypeAlias = 'PoolDriver[Any, Any, Any, Any, Any, Any, Any]'
 
 #: A type representing any flavor-based driver, with no specification of its components.
-AnyFlavorBasedPoolDriver: TypeAlias = 'FlavorBasedPoolDriver[Any, Any, Any, Any, Any, Any, Any]'
+AnyFlavorBasedPoolDriver: TypeAlias = 'FlavorBasedPoolDriver[Any, Any, Any, Any, Any, Any, Any, Any, Any]'
 
 
 class PoolDriver(
@@ -1627,6 +1677,8 @@ class PoolDriver(
     Generic[
         ErrorCausesT,
         InstanceT,
+        BackendInstanceT,
+        BackendSpotInstanceT,
         PoolImageInfoT,
         BackendImageT,
         ConfigImageFilterT,
@@ -1796,13 +1848,13 @@ class PoolDriver(
         return Ok(image_info)
 
     @functools.cached_property
-    def _instance_flavor_tag(self) -> Result[str, Failure]:
+    def _instance_flavor_tag(self) -> _Result[str, Failure]:
         r_value = KNOB_INSTANCE_FLAVOR_TAG.get_value(entityname=self.poolname)
 
         if r_value.is_error:
-            return Error(Failure.from_failure('Could not get instance flavor tag name', r_value.unwrap_error()))
+            return _Error(Failure.from_failure('Could not get instance flavor tag name', r_value.unwrap_error()))
 
-        return Ok(r_value.unwrap())
+        return _Ok(r_value.unwrap())
 
     def _render_instance_name(
         self, session: sqlalchemy.orm.session.Session, guest_request: GuestRequest
@@ -2082,6 +2134,619 @@ class PoolDriver(
             images += r_images.unwrap()
 
         return Ok(images)
+
+    @abc.abstractmethod
+    def _do_construct_instance_from_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instance: BackendInstanceT,
+    ) -> _Result[InstanceT, Failure]:
+        """
+        Create internal instance representation from the given backend reserved instance representation.
+
+        .. important::
+
+            This is a method the driver must implement.
+
+        .. important::
+
+            This method is never called directly, always via
+            :py:meth:`_construct_instance_from_backend_reserved_instance` which takes care of exception handling.
+
+        :param logger: logger to use for logging.
+        :param backend_instance: backend instance representation.
+        """
+
+        raise NotImplementedError
+
+    @final
+    def _construct_instance_from_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instance: BackendInstanceT,
+    ) -> _Result[InstanceT, Failure]:
+        """
+        Create internal instance representation from the given backend reserved instance representation.
+
+        .. important::
+
+            This is a safe-call wrapper over
+            :py:meth:`_do_construct_instance_from_backend_reserved_instance`.
+
+        :param logger: logger to use for logging.
+        :param backend_instance: backend instance representation.
+        """
+
+        try:
+            return self._do_construct_instance_from_backend_reserved_instance(logger, backend_instance)
+
+        except Exception as exc:
+            return _Error(
+                Failure.from_exc(
+                    'could not convert backend instance info to instance info',
+                    exc,
+                    instance=backend_instance if isinstance(backend_instance, dict) else str(backend_instance),
+                )
+            )
+
+    @final
+    def _construct_instances_from_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instances: list[BackendInstanceT],
+    ) -> _Result[list[InstanceT], Failure]:
+        """
+        Create internal instance representations from the given backend reserved instance representations.
+
+        .. important::
+
+            This is a safe-call wrapper over
+            :py:meth:`_do_construct_instance_from_backend_reserved_instances`, with added loop.
+
+        :param logger: logger to use for logging.
+        :param backend_instances: backend instance representations.
+        """
+
+        instances: list[InstanceT] = []
+
+        for backend_instance in backend_instances:
+            r_instance = self._construct_instance_from_backend_reserved_instance(logger, backend_instance)
+
+            if not is_successful(r_instance):
+                return _Error(r_instance.failure())
+
+            instances.append(r_instance.unwrap())
+
+        return _Ok(instances)
+
+    def _do_construct_instance_from_backend_spot_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instance: BackendSpotInstanceT,
+    ) -> _Result[InstanceT, Failure]:
+        """
+        Create internal instance representation from the given backend spot instance representation.
+
+        .. important::
+
+            This is a method the driver must implement when it supports spot instances. The default implementation
+            is provided, returning a failure.
+
+        .. important::
+
+            This method is never called directly, always via :py:meth:`_construct_instance_from_backend` which takes
+            care of exception handling.
+
+        :param logger: logger to use for logging.
+        :param backend_instance: backend instance representation.
+        """
+
+        return _Error(Failure('spot instances not supported'))
+
+    @final
+    def _construct_instance_from_backend_spot_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instance: BackendSpotInstanceT,
+    ) -> _Result[InstanceT, Failure]:
+        """
+        Create internal instance representation from the given backend spot instance representation.
+
+        .. important::
+
+            This is a safe-call wrapper over :py:meth:`_do_construct_instance_from_backend`.
+
+        :param logger: logger to use for logging.
+        :param backend_instance: backend instance representation.
+        """
+
+        try:
+            return self._do_construct_instance_from_backend_spot_instance(logger, backend_instance)
+
+        except Exception as exc:
+            return _Error(
+                Failure.from_exc(
+                    'could not convert backend spot instance info to instance info',
+                    exc,
+                    instance=backend_instance if isinstance(backend_instance, dict) else str(backend_instance),
+                )
+            )
+
+    @final
+    def _construct_instances_from_backend_spot_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instances: list[BackendSpotInstanceT],
+    ) -> _Result[list[InstanceT], Failure]:
+        """
+        Create internal instance representations from the given backend spot instance representations.
+
+        .. important::
+
+            This is a safe-call wrapper over :py:meth:`_do_construct_instance_from_spot_backend`, with added loop.
+
+        :param logger: logger to use for logging.
+        :param backend_instances: backend instance representations.
+        """
+
+        instances: list[InstanceT] = []
+
+        for backend_instance in backend_instances:
+            r_instance = self._construct_instance_from_backend_spot_instance(logger, backend_instance)
+
+            if not is_successful(r_instance):
+                return _Error(r_instance.failure())
+
+            instances.append(r_instance.unwrap())
+
+        return _Ok(instances)
+
+    @abc.abstractmethod
+    def _do_query_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[BackendInstanceT, Failure]:
+        """
+        Fetch backend reserved instance representation for the given instance ID.
+
+        .. important::
+
+            This is a method the driver must implement.
+
+        .. important::
+
+            This method is never called directly, always via :py:meth:`_query_backend_instance` which takes
+            care of exception handling.
+
+        :param logger: logger to use for logging.
+        :param instance_id: instance ID to fetch.
+        """
+
+        raise NotImplementedError
+
+    @final
+    def _query_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[BackendInstanceT, Failure]:
+        """
+        Fetch backend reserved instance representation for the given instance ID.
+
+        .. important::
+
+            This is a safe-call wrapper over :py:meth:`_do_query_backend_instance`.
+
+        :param logger: logger to use for logging.
+        :param instance_id: instance ID to fetch.
+        """
+
+        try:
+            return self._do_query_backend_reserved_instance(logger, instance_id, include_tags=include_tags)
+
+        except Exception as exc:
+            return _Error(Failure.from_exc('could not query backend instance', exc, instance_id=instance_id))
+
+    @final
+    def _query_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[InstanceT, Failure]:
+        """
+        Fetch internal instance representation for the given instance ID.
+
+        :param logger: logger to use for logging.
+        :param instance_id: instance ID to fetch.
+        """
+
+        return self._query_backend_reserved_instance(logger, instance_id, include_tags=include_tags).bind(
+            lambda raw_instance: self._construct_instance_from_backend_reserved_instance(logger, raw_instance)
+        )
+
+    def _do_query_backend_spot_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        spot_instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[BackendSpotInstanceT, Failure]:
+        """
+        Fetch backend spot instance representation for the given instance ID.
+
+        .. important::
+
+            This is a method the driver must implement when it supports spot instances. The default implementation
+            is provided, returning a failure.
+
+        .. important::
+
+            This method is never called directly, always via :py:meth:`_query_backend_spot_instance` which takes
+            care of exception handling.
+
+        :param logger: logger to use for logging.
+        :param spot_instance_id: spot instance ID to fetch.
+        """
+
+        return _Error(Failure('spot instances not supported', spot_instance_id=spot_instance_id))
+
+    @final
+    def _query_backend_spot_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        spot_instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[BackendSpotInstanceT, Failure]:
+        """
+        Fetch backend spot instance representation for the given instance ID.
+
+        .. important::
+
+            This is a safe-call wrapper over :py:meth:`_do_query_backend_spot_instance`.
+
+        :param logger: logger to use for logging.
+        :param spot_instance_id: spot instance ID to fetch.
+        """
+
+        try:
+            return self._do_query_backend_spot_instance(logger, spot_instance_id, include_tags=include_tags)
+
+        except Exception as exc:
+            return _Error(
+                Failure.from_exc('could not query backend spot instance', exc, spot_instance_id=spot_instance_id)
+            )
+
+    @final
+    def _query_spot_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        spot_instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[InstanceT, Failure]:
+        """
+        Fetch internal instance representation for the given instance ID.
+
+        :param logger: logger to use for logging.
+        :param spot_instance_id: spot instance ID to fetch.
+        """
+
+        return self._query_backend_spot_instance(logger, spot_instance_id, include_tags=include_tags).bind(
+            lambda raw_instance: self._construct_instance_from_backend_spot_instance(logger, raw_instance)
+        )
+
+    @abc.abstractmethod
+    def _do_query_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstanceT], Failure]:
+        """
+        Fetch backend reserved instance representations.
+
+        .. important::
+
+            This is a method the driver must implement.
+
+        .. important::
+
+            This method is never called directly, always via :py:meth:`_query_backend_instances` which takes
+            care of exception handling.
+
+        :param logger: logger to use for logging.
+        """
+
+        raise NotImplementedError
+
+    @final
+    def _query_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstanceT], Failure]:
+        """
+        Fetch backend reserved instance representations.
+
+        .. important::
+
+            This is a safe-call wrapper over :py:meth:`_do_query_backend_instances`.
+
+        :param logger: logger to use for logging.
+        """
+
+        try:
+            return self._do_query_backend_reserved_instances(logger, include_tags=include_tags)
+
+        except Exception as exc:
+            return _Error(
+                Failure.from_exc(
+                    'could not query backend instances',
+                    exc,
+                )
+            )
+
+    @final
+    def _query_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[InstanceT], Failure]:
+        """
+        Fetch internal instance representations.
+
+        :param logger: logger to use for logging.
+        """
+
+        return self._query_backend_reserved_instances(logger, include_tags=include_tags).bind(
+            lambda raw_instances: self._construct_instances_from_backend_reserved_instances(logger, raw_instances)
+        )
+
+    def _do_query_backend_spot_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendSpotInstanceT], Failure]:
+        """
+        Fetch backend spot instance representations.
+
+        .. important::
+
+            This is a method the driver must implement when it supports spot instances. The default implementation
+            is provided, returning an empty list.
+
+        .. important::
+
+            This method is never called directly, always via :py:meth:`_query_backend_instances` which takes
+            care of exception handling.
+
+        :param logger: logger to use for logging.
+        """
+
+        return _Ok([])
+
+    @final
+    def _query_backend_spot_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendSpotInstanceT], Failure]:
+        """
+        Fetch backend spot instance representations.
+
+        .. important::
+
+            This is a safe-call wrapper over :py:meth:`_do_query_backend_spot_instances`.
+
+        :param logger: logger to use for logging.
+        """
+
+        try:
+            return self._do_query_backend_spot_instances(logger, include_tags=include_tags)
+
+        except Exception as exc:
+            return _Error(
+                Failure.from_exc(
+                    'could not query backend spot instances',
+                    exc,
+                )
+            )
+
+    @final
+    def _query_spot_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[InstanceT], Failure]:
+        """
+        Fetch internal instance representations.
+
+        :param logger: logger to use for logging.
+        """
+
+        return self._query_backend_spot_instances(logger, include_tags=include_tags).bind(
+            lambda raw_instances: self._construct_instances_from_backend_spot_instances(logger, raw_instances)
+        )
+
+    @abc.abstractmethod
+    def _do_query_backend_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendInstanceT], Failure]:
+        """
+        Fetch backend reserved instance representations corresponding to the given guest request.
+
+        .. important::
+
+            This is a method the driver must implement when it supports spot instances. The default implementation
+            is provided, returning a failure.
+
+        :param logger: logger to use for logging.
+        :param session: DB session to use for DB access.
+        :param guest_request: guest request whose instances we are collecting.
+        """
+
+        raise NotImplementedError
+
+    @final
+    def _query_backend_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendInstanceT], Failure]:
+        """
+        Fetch backend reserved instance representations corresponding to the given guest request.
+
+        :param logger: logger to use for logging.
+        :param session: DB session to use for DB access.
+        :param guest_request: guest request whose instances we are collecting.
+        """
+
+        try:
+            return self._do_query_backend_reserved_instances_by_guest_request(logger, session, guest_request)
+
+        except Exception as exc:
+            return _Error(
+                Failure.from_exc(
+                    'failed to list instances for a guest request',
+                    exc,
+                    guestname=guest_request.guestname,
+                )
+            )
+
+    @final
+    def _query_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[InstanceT], Failure]:
+        """
+        Fetch internal instance representations corresponding to the given guest request.
+
+        :param logger: logger to use for logging.
+        :param session: DB session to use for DB access.
+        :param guest_request: guest request whose instances we are collecting.
+        """
+
+        return self._query_backend_reserved_instances_by_guest_request(logger, session, guest_request).bind(
+            lambda raw_instances: self._construct_instances_from_backend_reserved_instances(logger, raw_instances)
+        )
+
+    def _do_query_backend_spot_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendSpotInstanceT], Failure]:
+        """
+        Fetch backend spot instance representations corresponding to the given guest request.
+
+        .. important::
+
+            This is a method the driver must implement when it supports spot instances. The default implementation
+            is provided, returning an empty list.
+
+        :param logger: logger to use for logging.
+        :param session: DB session to use for DB access.
+        :param guest_request: guest request whose instances we are collecting.
+        """
+
+        return _Ok([])
+
+    @final
+    def _query_backend_spot_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendSpotInstanceT], Failure]:
+        """
+        Fetch backend spot instance representations corresponding to the given guest request.
+
+        :param logger: logger to use for logging.
+        :param session: DB session to use for DB access.
+        :param guest_request: guest request whose spot instances we are collecting.
+        """
+
+        try:
+            return self._do_query_backend_spot_instances_by_guest_request(logger, session, guest_request)
+
+        except Exception as exc:
+            return _Error(
+                Failure.from_exc(
+                    'failed to list instances for a guest request',
+                    exc,
+                    guestname=guest_request.guestname,
+                )
+            )
+
+    @final
+    def _query_spot_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[InstanceT], Failure]:
+        """
+        Fetch internal instance representations corresponding to the given guest request.
+
+        :param logger: logger to use for logging.
+        :param session: DB session to use for DB access.
+        :param guest_request: guest request whose instances we are collecting.
+        """
+
+        return self._query_backend_spot_instances_by_guest_request(logger, session, guest_request).bind(
+            lambda raw_instances: self._construct_instances_from_backend_spot_instances(logger, raw_instances)
+        )
+
+    def _query_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[InstanceT], Failure]:
+        """
+        Fetch internal instance representations corresponding to the given guest request.
+
+        :param logger: logger to use for logging.
+        :param session: DB session to use for DB access.
+        :param guest_request: guest request whose instances we are collecting.
+        """
+
+        return (
+            _Result.do(
+                reserved_instances + spot_instances
+                for reserved_instances in self._query_reserved_instances_by_guest_request(
+                    logger, session, guest_request
+                )
+                for spot_instances in self._query_spot_instances_by_guest_request(logger, session, guest_request)
+            )
+            .map(lambda instances: sorted(instances, key=lambda instance: instance.created_at))  # type: ignore[misc]
+            .alt(
+                lambda failure: Failure.from_failure(
+                    'failed to list instances for a guest request',
+                    failure,
+                    guestname=guest_request.guestname,
+                )
+            )
+        )
 
     def can_acquire(
         self, logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, guest_request: GuestRequest
@@ -2799,6 +3464,8 @@ class FlavorBasedPoolDriver(
     PoolDriver[
         ErrorCausesT,
         InstanceT,
+        BackendInstanceT,
+        BackendSpotInstanceT,
         PoolImageInfoT,
         BackendImageT,
         ConfigImageFilterT,
@@ -2812,6 +3479,8 @@ class FlavorBasedPoolDriver(
         FlavorT,
         BackendFlavorT,
         InstanceT,
+        BackendInstanceT,
+        BackendSpotInstanceT,
     ],
 ):
     """
@@ -4171,6 +4840,24 @@ class Instance(Resource):
 
     #: Instance ID.
     id: str
+
+    #: The time the instance was created.
+    created_at: datetime.datetime
+
+    def serialize(self) -> dict[str, Any]:
+        serialized = super().serialize()
+
+        serialized['created_at'] = self.created_at.isoformat()
+
+        return serialized
+
+    @classmethod
+    def unserialize(cls, serialized: dict[str, Any]) -> Self:
+        instance = super().unserialize(serialized)
+
+        instance.created_at = datetime.datetime.fromisoformat(serialized['created_at'])
+
+        return instance
 
 
 #: Represents a type of backend resource.

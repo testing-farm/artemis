@@ -183,7 +183,7 @@ def image_flavor_filter(fn: Filter[PoolT, PoolImageInfoT, FlavorT]) -> Filter[Po
 def filter_flavors_image_arch(
     logger: gluetool.log.ContextAdapter,
     session: sqlalchemy.orm.session.Session,
-    pool: 'FlavorBasedPoolDriver[Any, Any, Any, Any, FlavorT, Any, Any]',
+    pool: 'FlavorBasedPoolDriver[Any, Any, Any, Any, FlavorT, Any, Any, Any, Any]',
     guest_request: GuestRequest,
     image: 'PoolImageInfo',
     flavors: Sequence[FlavorT],
@@ -198,7 +198,7 @@ def filter_flavors_image_arch(
 def filter_flavors_image_compatible(
     logger: gluetool.log.ContextAdapter,
     session: sqlalchemy.orm.session.Session,
-    pool: 'FlavorBasedPoolDriver[Any, Any, Any, Any, FlavorT, Any, Any]',
+    pool: 'FlavorBasedPoolDriver[Any, Any, Any, Any, FlavorT, Any, Any, Any, Any]',
     guest_request: GuestRequest,
     image: 'PoolImageInfo',
     flavors: Sequence[FlavorT],
@@ -223,7 +223,7 @@ def filter_flavors_image_compatible(
 def filter_flavors_prefer_default_flavor(
     logger: gluetool.log.ContextAdapter,
     session: sqlalchemy.orm.session.Session,
-    pool: 'FlavorBasedPoolDriver[Any, Any, Any, Any, FlavorT, Any, Any]',
+    pool: 'FlavorBasedPoolDriver[Any, Any, Any, Any, FlavorT, Any, Any, Any, Any]',
     guest_request: GuestRequest,
     image: 'PoolImageInfo',
     flavors: Sequence[FlavorT],
@@ -268,7 +268,7 @@ def filter_flavors_prefer_default_flavor(
 def filter_flavors_default_fallback(
     logger: gluetool.log.ContextAdapter,
     session: sqlalchemy.orm.session.Session,
-    pool: 'FlavorBasedPoolDriver[Any, Any, Any, Any, FlavorT, Any, Any]',
+    pool: 'FlavorBasedPoolDriver[Any, Any, Any, Any, FlavorT, Any, Any, Any, Any]',
     guest_request: GuestRequest,
     image: 'PoolImageInfo',
     flavors: Sequence[FlavorT],

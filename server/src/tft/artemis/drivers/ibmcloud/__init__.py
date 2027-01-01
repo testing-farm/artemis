@@ -8,7 +8,7 @@ import functools
 import os
 import shutil
 import string
-from typing import Any, Generic, Optional, TypedDict, TypeVar, cast, override
+from typing import Any, Generic, Never, Optional, TypedDict, TypeVar, cast, override
 
 import gluetool.log
 import sqlalchemy.orm.session
@@ -78,7 +78,6 @@ class IBMCloudPoolResourcesIDs(PoolResourcesIDs):
 @dataclasses.dataclass
 class IBMCloudInstance(Instance):
     status: str
-    created_at: datetime.datetime
 
     def __post_init__(self) -> None:
         self.status = self.status.lower()
@@ -101,23 +100,6 @@ class IBMCloudInstance(Instance):
     @override
     def to_pool_resource_ids(self) -> IBMCloudPoolResourcesIDs:
         return IBMCloudPoolResourcesIDs(instance_id=self.id)
-
-    def serialize(self) -> dict[str, Any]:
-        serialized = super().serialize()
-
-        if self.created_at:
-            serialized['created_at'] = self.created_at.strftime(IBMCLOUD_DATETIME_FORMAT)
-
-        return serialized
-
-    @classmethod
-    def unserialize(cls, serialized: dict[str, Any]) -> 'IBMCloudInstance':
-        instance = super().unserialize(serialized)
-
-        if serialized['created_at']:
-            instance.created_at = datetime.datetime.strptime(serialized['created_at'], IBMCLOUD_DATETIME_FORMAT)
-
-        return instance
 
 
 IBMCloudInstanceT = TypeVar('IBMCloudInstanceT', bound=IBMCloudInstance)
@@ -301,6 +283,9 @@ class IBMCloudDriver(
         IBMCloudFlavor,
         BackendFlavorT,
         IBMCloudInstanceT,
+        BackendInstanceT,
+        # Spot instances not supported.
+        Never,
     ],
     abc.ABC,
     Generic[
@@ -308,8 +293,8 @@ class IBMCloudDriver(
         PoolImageInfoT,
         BackendImageT,
         ConfigImageFilterT,
-        BackendInstanceT,
         IBMCloudInstanceT,
+        BackendInstanceT,
         BackendFlavorT,
     ],
 ):
@@ -341,11 +326,12 @@ class IBMCloudDriver(
         )
 
     @classmethod
-    def timestamp_to_datetime(cls, timestamp: str) -> Result[datetime.datetime, Failure]:
+    def timestamp_to_datetime(cls, timestamp: str) -> _Result[datetime.datetime, Failure]:
         try:
-            return Ok(datetime.datetime.strptime(timestamp, IBMCLOUD_DATETIME_FORMAT))
+            return _Ok(datetime.datetime.strptime(timestamp, IBMCLOUD_DATETIME_FORMAT))
+
         except Exception as exc:
-            return Error(
+            return _Error(
                 Failure.from_exc(
                     'failed to parse timestamp', exc, timestamp=timestamp, strptime_format=IBMCLOUD_DATETIME_FORMAT
                 )
@@ -451,8 +437,8 @@ class IBMCloudDriver(
         metrics collection.
         """
         r_flavor_tag = self._instance_flavor_tag
-        if r_flavor_tag.is_error:
-            return Error(r_flavor_tag.unwrap_error())
+        if not is_successful(r_flavor_tag):
+            return Error(r_flavor_tag.failure())
 
         # IBMCloud strips certain characters and does not allow capital letters, so the default of ArtemisFlavor
         # won't fly, need to apply that to the expected tag name from artemis config.
@@ -536,35 +522,6 @@ class IBMCloudDriver(
 
         return _Ok(instance_request)
 
-    def _query_instances_by_guest_request(
-        self, logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, guest_request: GuestRequest
-    ) -> _Result[list[IBMCloudInstanceT], Failure]:
-        """
-        Fetch list of instances for a given guest request from the backend infrastructure.
-
-        :returns: list of instances, sorted by their time of creation, from the newest to the oldest.
-        """
-
-        r_instances_list = self.list_instances(logger)
-        if r_instances_list.is_error:
-            return _Error(Failure.from_failure('failed to list instances', r_instances_list.unwrap_error()))
-
-        # Let's get expected name to match against
-        r_expected_name = self._render_instance_name(session, guest_request)
-        if not is_successful(r_expected_name):
-            return _Error(Failure.from_failure('failed to get expected instance name', r_expected_name.failure()))
-        expected_name = r_expected_name.unwrap()
-
-        res = [instance for instance in r_instances_list.unwrap() if instance.name.startswith(expected_name)]
-
-        # Now order result ourselves by creation date in case ibmcloud API changes, oldest come first
-        try:
-            res = sorted(res, key=lambda x: x.created_at)
-        except ValueError as exc:
-            return _Error(Failure.from_exc('Double check time format, could not convert time data', exc))
-
-        return _Ok(res)
-
     @override
     @rewrap_to_gluetool
     def acquire_guest(
@@ -605,19 +562,6 @@ class IBMCloudDriver(
         )
 
     @abc.abstractmethod
-    def _query_backend_instance(
-        self, logger: gluetool.log.ContextAdapter, instance_id: str, *, include_tags: bool = False
-    ) -> _Result[BackendInstanceT, Failure]:
-        """
-        Fetch instance info from the backed infrastructure.
-
-        :returns: instance description.
-        :param include_tags: fetch attributes that require additional api calls (like tags).
-        """
-
-        raise NotImplementedError
-
-    @abc.abstractmethod
     def _create_instance(
         self,
         logger: gluetool.log.ContextAdapter,
@@ -654,12 +598,6 @@ class IBMCloudDriver(
                 image=instance_request.image,
             )
         )
-
-    @abc.abstractmethod
-    def list_instances(self, logger: gluetool.log.ContextAdapter) -> Result[list[IBMCloudInstanceT], Failure]:
-        """This method will issue a cloud guest list command and return a list of raw instances data"""
-
-        raise NotImplementedError
 
     # The following are necessary implementations of abstract methods the driver does not have use for. They are
     # required, but we will remove them in the future.

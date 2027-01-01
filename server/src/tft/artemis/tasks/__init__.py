@@ -2104,11 +2104,11 @@ class Workspace:
         self.gr: Optional[GuestRequest] = None
         self.shelf: Optional[GuestShelf] = None
         self.ssh_key: Optional[SSHKey] = None
-        self.pool: Optional[PoolDriver[Any, Instance, Any, Any, Any]] = None
+        self.pool: Optional[PoolDriver[Any, Instance, Any, Any, Any, Any, Any]] = None
         self.is_pool_enabled: Optional[bool] = None
         self.guest_events: Optional[list[GuestEvent]] = None
 
-        self.pools: list[PoolDriver[Any, Instance, Any, Any, Any]] = []
+        self.pools: list[PoolDriver[Any, Instance, Any, Any, Any, Any, Any]] = []
         self.master_key: Optional[SSHKey] = None
 
         self.shelfname: Optional[str] = None
@@ -2525,7 +2525,7 @@ class Workspace:
         self,
         poolname_pattern: re.Pattern[str],
         exclude_patterns: Optional[list[re.Pattern[str]]] = None,
-    ) -> list[PoolDriver[Any, Instance, Any, Any, Any]]:
+    ) -> list[PoolDriver[Any, Instance, Any, Any, Any, Any, Any]]:
         """
         Return the subset of loaded pools whose name matches ``poolname_pattern`` and matches none of
         ``exclude_patterns``.

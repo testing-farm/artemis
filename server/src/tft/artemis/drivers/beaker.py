@@ -12,7 +12,7 @@ import shlex
 import stat
 from collections.abc import Callable, Sequence
 from re import Pattern
-from typing import Any, Optional, TypeAlias, cast, override
+from typing import Any, Never, Optional, TypeAlias, cast, override
 
 import bs4
 import bs4._typing
@@ -1197,10 +1197,16 @@ class BeakerPoolImageInfo(PoolImageInfo):
     bootc_image: Optional[str] = None
 
 
+BackendInstance: TypeAlias = dict[str, Any]
+
+
 class BeakerDriver(
     PoolDriver[
         BeakerErrorCauses,
         Instance,
+        BackendInstance,
+        # Spot instances not supported.
+        Never,
         BeakerPoolImageInfo,
         BackendImage,
         BaseConfigImageFilter,
@@ -1461,6 +1467,46 @@ class BeakerDriver(
     @override
     def fetch_pool_image_info(self) -> Result[list[BeakerPoolImageInfo], Failure]:
         return Ok([])
+
+    @override
+    def _do_construct_instance_from_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instance: BackendInstance,
+    ) -> _Result[Instance, Failure]:
+        # `Instance`-based workflow is not yet implemented by the driver
+        raise NotImplementedError
+
+    @override
+    def _do_query_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[BackendInstance, Failure]:
+        # `Instance`-based workflow is not yet implemented by the driver
+        raise NotImplementedError
+
+    @override
+    def _do_query_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstance], Failure]:
+        # `Instance`-based workflow is not yet implemented by the driver
+        raise NotImplementedError
+
+    @override
+    def _do_query_backend_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendInstance], Failure]:
+        # `Instance`-based workflow is not yet implemented by the driver
+        raise NotImplementedError
 
     def image_name_to_image_info(
         self, logger: gluetool.log.ContextAdapter, imagename: str

@@ -209,6 +209,9 @@ ConfigImageFilter = TypedDict(
 #: A type of AWS instance type description as provided by the output of ``ec2 describe-instance-types``.
 BackendFlavor: TypeAlias = dict[str, Any]
 
+BackendInstance: TypeAlias = dict[str, Any]
+BackendSpotInstance: TypeAlias = dict[str, Any]
+
 
 AWS_VM_HYPERVISORS = ('nitro', 'xen')
 
@@ -471,7 +474,6 @@ class AWSInstance(Instance):
 
     #: EC2 instance state (``pending``, ``running``, ``terminated``, ...) or spot request state.
     status: str
-    created_at: datetime.datetime
     spot_instance_id: Optional[str] = None
     #: Per-guest security group id, if one was created for this instance.
     security_group: Optional[str] = None
@@ -534,23 +536,6 @@ class AWSInstance(Instance):
             spot_instance_id=self.spot_instance_id,
             security_group=self.security_group,
         )
-
-    def serialize(self) -> dict[str, Any]:
-        serialized = super().serialize()
-
-        if self.created_at:
-            serialized['created_at'] = self.created_at.strftime(AWS_DATETIME_FORMAT)
-
-        return serialized
-
-    @classmethod
-    def unserialize(cls, serialized: dict[str, Any]) -> 'AWSInstance':
-        instance = super().unserialize(serialized)
-
-        if serialized['created_at']:
-            instance.created_at = datetime.datetime.strptime(serialized['created_at'], AWS_DATETIME_FORMAT)
-
-        return instance
 
 
 @dataclasses.dataclass
@@ -617,7 +602,7 @@ def _base64_encode(data: str) -> str:
 
 def is_old_enough(timestamp: str, threshold: int) -> bool:
     parsed_timestamp = AWSDriver.timestamp_to_datetime(timestamp)
-    if parsed_timestamp.is_error:
+    if not is_successful(parsed_timestamp):
         return False
 
     diff = datetime.datetime.utcnow() - parsed_timestamp.unwrap()
@@ -1847,7 +1832,9 @@ class AWSDriver(
         ConfigImageFilter,
         AWSFlavor,
         BackendFlavor,
-        Instance,
+        AWSInstance,
+        BackendInstance,
+        BackendSpotInstance,
     ]
 ):
     drivername = 'aws'
@@ -1921,11 +1908,11 @@ class AWSDriver(
         return normalize_bool_option(self.pool_config.get('use-public-ip', False))
 
     @classmethod
-    def timestamp_to_datetime(cls, timestamp: str) -> Result[datetime.datetime, Failure]:
+    def timestamp_to_datetime(cls, timestamp: str) -> _Result[datetime.datetime, Failure]:
         try:
-            return Ok(datetime.datetime.strptime(timestamp, AWS_DATETIME_FORMAT))
+            return _Ok(datetime.datetime.strptime(timestamp, AWS_DATETIME_FORMAT))
         except Exception as exc:
-            return Error(
+            return _Error(
                 Failure.from_exc(
                     'failed to parse timestamp', exc, timestamp=timestamp, strptime_format=AWS_DATETIME_FORMAT
                 )
@@ -2073,49 +2060,146 @@ class AWSDriver(
 
         return Ok(ReleasePoolResourcesState.RELEASED)
 
-    def _describe_instance(self, guest_request: GuestRequest) -> Result[InstanceOwnerType, Failure]:
-        aws_options = [
-            'ec2',
-            'describe-instances',
-            f'--instance-id={guest_request.pool_data.mine(self, AWSPoolData).instance_id}',
+    def _do_construct_instance_from_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_instance: BackendInstance,
+    ) -> _Result[AWSInstance, Failure]:
+        return _Result.do(
+            AWSInstance(
+                id=backend_instance['InstanceId'],
+                name=tags.get('ArtemisGuestLabel', ''),
+                status=backend_instance['State']['Name'],
+                created_at=created_at,
+                attached_security_groups=[
+                    group['GroupId'] for group in backend_instance.get('SecurityGroups', []) if group.get('GroupId')
+                ],
+                flavor_name=tags.get(flavor_tag),
+            )
+            for tags in self._tags_from_raw(backend_instance.get('Tags', []))
+            for created_at in self.timestamp_to_datetime(backend_instance['LaunchTime'])
+            for flavor_tag in self._instance_flavor_tag
+        )
+
+    def _do_construct_instance_from_backend_spot_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        backend_spot_instance: BackendSpotInstance,
+    ) -> _Result[AWSInstance, Failure]:
+        launch_specification = backend_spot_instance.get('LaunchSpecification', {})
+
+        attached_security_groups = [
+            group['GroupId'] for group in launch_specification.get('SecurityGroups', []) if group.get('GroupId')
+        ] + [
+            group['GroupId']
+            for nic in launch_specification.get('NetworkInterfaces', [])
+            for group in nic.get('Groups', [])
+            if group.get('GroupId')
         ]
 
-        r_output = self._aws_command(aws_options, key='Reservations', commandname='aws.ec2-describe-instances')
+        return _Result.do(
+            AWSInstance(
+                id=backend_spot_instance.get('InstanceId', ''),
+                name=tags.get('ArtemisGuestLabel', ''),
+                status=backend_spot_instance['State'],
+                created_at=created_at,
+                spot_instance_id=backend_spot_instance['SpotInstanceRequestId'],
+                attached_security_groups=attached_security_groups,
+                flavor_name=tags.get(flavor_tag),
+            )
+            for tags in self._tags_from_raw(backend_spot_instance.get('Tags', []))
+            for created_at in self.timestamp_to_datetime(backend_spot_instance['CreateTime'])
+            for flavor_tag in self._instance_flavor_tag
+        )
 
-        # command returned an unxpected result
-        if r_output.is_error:
-            return Error(Failure.from_failure('failed to fetch instance information', r_output.unwrap_error()))
-
-            return Error(r_output.unwrap_error())
-
-        output = cast(list[dict[str, Any]], r_output.unwrap())
-
-        # get instance info from command output
-        try:
-            instance = output[0]['Instances'][0]
-            owner = output[0]['OwnerId']
-        except (KeyError, IndexError) as error:
-            return Error(Failure.from_exc('Failed to parse instance from output', error, output=output))
-
-        return Ok((instance, owner))
-
-    def _describe_spot_instance(self, guest_request: GuestRequest) -> Result[dict[str, Any], Failure]:
-        aws_options = [
-            'ec2',
-            'describe-spot-instance-requests',
-            f'--spot-instance-request-ids={guest_request.pool_data.mine(self, AWSPoolData).spot_instance_id}',
-        ]
-
+    def _do_query_backend_reserved_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[BackendInstance, Failure]:
         r_output = self._aws_command(
-            aws_options, key='SpotInstanceRequests', commandname='aws.ec2-describe-spot-instance-requests'
+            [
+                'ec2',
+                'describe-instances',
+                f'--instance-id={instance_id}',
+            ],
+            commandname='aws.ec2-describe-instances',
         )
 
         if r_output.is_error:
-            return Error(
-                Failure.from_failure('failed to fetch spot instance request information', r_output.unwrap_error())
-            )
+            return _Error(r_output.unwrap_error())
 
-        return Ok(cast(list[dict[str, Any]], r_output.unwrap())[0])
+        backend_instances = list(JQ_QUERY_POOL_INSTANCES.input(r_output.unwrap()).all())
+
+        return _Ok(backend_instances[0])
+
+    def _do_query_backend_reserved_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendInstance], Failure]:
+        r_output = self._aws_command(
+            [
+                'ec2',
+                'describe-instances',
+            ],
+            commandname='aws.ec2-describe-instances',
+        )
+
+        if r_output.is_error:
+            return _Error(r_output.unwrap_error())
+
+        return _Ok(list(JQ_QUERY_POOL_INSTANCES.input(r_output.unwrap()).all()))
+
+    def _do_query_backend_spot_instance(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        spot_instance_id: str,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[BackendSpotInstance, Failure]:
+        r_output = self._aws_command(
+            [
+                'ec2',
+                'describe-spot-instance-requests',
+                f'--spot-instance-request-ids={spot_instance_id}',
+            ],
+            commandname='aws.ec2-describe-spot-instance-requests',
+        )
+
+        if r_output.is_error:
+            return _Error(r_output.unwrap_error())
+
+        return _Ok(
+            cast(BackendSpotInstance, r_output.unwrap()['SpotInstanceRequests'][0]),  # type: ignore[index,call-overload]
+        )
+
+    def _do_query_backend_spot_instances(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        *,
+        include_tags: bool = False,
+    ) -> _Result[list[BackendSpotInstance], Failure]:
+        r_output = self._aws_command(
+            [
+                'ec2',
+                'describe-spot-instance-requests',
+            ],
+            commandname='aws.ec2-describe-spot-instance-requests',
+        )
+
+        if r_output.is_error:
+            return _Error(r_output.unwrap_error())
+
+        return _Ok(
+            cast(
+                list[BackendSpotInstance],
+                r_output.unwrap()['SpotInstanceRequests'],  # type: ignore[index,call-overload]
+            )
+        )
 
     def _aws_command(
         self,
@@ -2675,33 +2759,19 @@ class AWSDriver(
         return _Ok(SecurityGroupCreationOutcome(resource=security_group))
 
     @staticmethod
-    def _tags_from_raw(raw_tags: list[dict[str, str]]) -> dict[str, str]:
+    def _tags_from_raw(raw_tags: list[dict[str, str]]) -> _Result[dict[str, str], Failure]:
         """Convert AWS ``Tags`` list of ``Key``/``Value`` mappings into a plain dict."""
-        return {tag['Key']: tag['Value'] for tag in raw_tags or []}
+        return _Ok({tag['Key']: tag['Value'] for tag in raw_tags})
 
-    def _query_instances_by_guest_request(
-        self, logger: gluetool.log.ContextAdapter, session: sqlalchemy.orm.session.Session, guest_request: GuestRequest
-    ) -> _Result[list[AWSInstance], Failure]:
-        """
-        Fetch the list of instances - both on-demand and spot - belonging to a given guest request.
-
-        Instances are matched by the stable ``ArtemisGuestName`` tag, and their ``name`` is taken from the
-        ``ArtemisGuestLabel`` tag so the :py:class:`ResourceManager` name matching / postfix naming works.
-
-        .. note::
-
-           The ``ArtemisGuestName`` / ``ArtemisGuestLabel`` tag names are hardcoded here. They should be
-           generalized (e.g. into per-entity knobs) in a separate patch.
-
-        :returns: list of instances, sorted by their time of creation, oldest first.
-        """
-        r_flavor_tag = self._instance_flavor_tag
-        if r_flavor_tag.is_error:
-            return _Error(r_flavor_tag.unwrap_error())
-        flavor_tag = r_flavor_tag.unwrap()
-
+    @override
+    def _do_query_backend_reserved_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendInstance], Failure]:
         # On-demand (and fulfilled spot) instances.
-        r_instances = self._aws_command(
+        r_reservations = self._aws_command(
             [
                 'ec2',
                 'describe-instances',
@@ -2709,14 +2779,23 @@ class AWSDriver(
                 f'Name=tag:ArtemisGuestName,Values={guest_request.guestname}',
                 'Name=instance-state-name,Values=pending,running,shutting-down',
             ],
-            key='Reservations',
             commandname='aws.ec2-describe-instances',
         )
-        if r_instances.is_error:
-            return _Error(Failure.from_failure('failed to list instances', r_instances.unwrap_error()))
 
+        if r_reservations.is_error:
+            return _Error(r_reservations.unwrap_error())
+
+        return _Ok(list(JQ_QUERY_POOL_INSTANCES.input(r_reservations.unwrap()).all()))
+
+    @override
+    def _do_query_backend_spot_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[BackendSpotInstance], Failure]:
         # Spot instance requests still tied to this guest request.
-        r_spot_requests = self._aws_command(
+        r_backend_spot_instances = self._aws_command(
             [
                 'ec2',
                 'describe-spot-instance-requests',
@@ -2724,85 +2803,79 @@ class AWSDriver(
                 f'Name=tag:ArtemisGuestName,Values={guest_request.guestname}',
                 'Name=state,Values=open,active',
             ],
-            key='SpotInstanceRequests',
             commandname='aws.ec2-describe-spot-instance-requests',
         )
-        if r_spot_requests.is_error:
-            return _Error(Failure.from_failure('failed to list spot instance requests', r_spot_requests.unwrap_error()))
 
-        res: dict[str, AWSInstance] = {}
-        spot_without_instance: list[AWSInstance] = []
+        if r_backend_spot_instances.is_error:
+            return _Error(r_backend_spot_instances.unwrap_error())
+
+        return _Ok(
+            cast(
+                list[BackendSpotInstance],
+                r_backend_spot_instances.unwrap()['SpotInstanceRequests'],  # type: ignore[index,call-overload]
+            )
+        )
+
+    @override
+    def _query_instances_by_guest_request(
+        self,
+        logger: gluetool.log.ContextAdapter,
+        session: sqlalchemy.orm.session.Session,
+        guest_request: GuestRequest,
+    ) -> _Result[list[AWSInstance], Failure]:
+        r_backend_reserved_instances = self._query_backend_reserved_instances_by_guest_request(
+            logger, session, guest_request
+        )
+
+        if not is_successful(r_backend_reserved_instances):
+            return _Error(r_backend_reserved_instances.failure())
+
+        r_backend_spot_instances = self._query_backend_spot_instances_by_guest_request(logger, session, guest_request)
+
+        if not is_successful(r_backend_spot_instances):
+            return _Error(r_backend_spot_instances.failure())
+
+        instances: dict[str, AWSInstance] = {}
+        spot_instances_without_instance: list[AWSInstance] = []
 
         # Spot requests first so that a fulfilled spot request carries its spot_instance_id needed for cleanup.
-        for spot_request in cast(list[dict[str, Any]], r_spot_requests.unwrap()):
-            tags = self._tags_from_raw(spot_request.get('Tags', []))
-            r_created_at = self.timestamp_to_datetime(spot_request['CreateTime'])
-            if r_created_at.is_error:
-                return _Error(
-                    Failure.from_failure('Could not parse spot request timestamp', r_created_at.unwrap_error())
-                )
+        for backend_spot_instance in r_backend_spot_instances.unwrap():
+            r_spot_instance = self._construct_instance_from_backend_spot_instance(logger, backend_spot_instance)
 
-            instance_id = spot_request.get('InstanceId', '')
+            if not is_successful(r_spot_instance):
+                return _Error(r_spot_instance.failure())
 
-            # Security groups requested for the instance. Artemis attaches them via network interfaces
-            # (NetworkInterfaces[].Groups), so read those; also read the top-level SecurityGroups for completeness.
-            # Both are GroupIdentifier objects carrying a GroupId. Needed by the reuse drift check
-            # (_can_reuse_instance) - without them a fulfilled spot instance looks like it has no groups and is wrongly
-            # rejected as drifted.
-            launch_specification = spot_request.get('LaunchSpecification', {})
-            attached_security_groups = [
-                group['GroupId'] for group in launch_specification.get('SecurityGroups', []) if group.get('GroupId')
-            ] + [
-                group['GroupId']
-                for nic in launch_specification.get('NetworkInterfaces', [])
-                for group in nic.get('Groups', [])
-                if group.get('GroupId')
-            ]
+            spot_instance = r_spot_instance.unwrap()
 
-            instance = AWSInstance(
-                id=instance_id,
-                name=tags.get('ArtemisGuestLabel', ''),
-                status=spot_request['State'],
-                created_at=r_created_at.unwrap(),
-                spot_instance_id=spot_request['SpotInstanceRequestId'],
-                attached_security_groups=attached_security_groups,
-                flavor_name=tags.get(flavor_tag),
+            if spot_instance.id:
+                instances[spot_instance.id] = spot_instance
+
+            else:
+                spot_instances_without_instance.append(spot_instance)
+
+        for backend_reserved_instance in r_backend_reserved_instances.unwrap():
+            instance_id = backend_reserved_instance['InstanceId']
+
+            if instance_id in instances:
+                continue
+
+            r_reserved_instance = self._construct_instance_from_backend_reserved_instance(
+                logger, backend_reserved_instance
             )
 
-            if instance_id:
-                res[instance_id] = instance
-            else:
-                spot_without_instance.append(instance)
+            if not is_successful(r_reserved_instance):
+                return _Error(r_reserved_instance.failure())
 
-        for reservation in cast(list[dict[str, Any]], r_instances.unwrap()):
-            for raw_instance in reservation.get('Instances', []):
-                instance_id = raw_instance['InstanceId']
-                if instance_id in res:
-                    continue
+            reserved_instance = r_reserved_instance.unwrap()
 
-                tags = self._tags_from_raw(raw_instance.get('Tags', []))
-                r_created_at = self.timestamp_to_datetime(raw_instance['LaunchTime'])
-                if r_created_at.is_error:
-                    return _Error(
-                        Failure.from_failure('Could not parse instance timestamp', r_created_at.unwrap_error())
-                    )
+            instances[reserved_instance.id] = reserved_instance
 
-                res[instance_id] = AWSInstance(
-                    id=instance_id,
-                    name=tags.get('ArtemisGuestLabel', ''),
-                    status=raw_instance['State']['Name'],
-                    created_at=r_created_at.unwrap(),
-                    attached_security_groups=[
-                        group['GroupId'] for group in raw_instance.get('SecurityGroups', []) if group.get('GroupId')
-                    ],
-                    flavor_name=tags.get(flavor_tag),
-                )
-
-        instances = [*res.values(), *spot_without_instance]
-
-        instances = sorted(instances, key=lambda x: x.created_at)
-
-        return _Ok(instances)
+        return _Ok(
+            sorted(
+                [*instances.values(), *spot_instances_without_instance],
+                key=lambda instance: instance.created_at,
+            )
+        )
 
     def _create_instance_request(
         self,
@@ -2825,8 +2898,8 @@ class AWSDriver(
         image, flavor = pairs[0]
 
         r_flavor_tag = self._instance_flavor_tag
-        if r_flavor_tag.is_error:
-            return _Error(r_flavor_tag.unwrap_error())
+        if not is_successful(r_flavor_tag):
+            return _Error(r_flavor_tag.failure())
 
         r_base_tags = self.get_guest_tags(
             logger,
@@ -3165,15 +3238,15 @@ class AWSDriver(
 
         assert pool_data.spot_instance_id is not None
 
-        r_spot_instance = self._describe_spot_instance(guest_request)
+        r_backed_spot_instance = self._query_backend_spot_instance(logger, pool_data.spot_instance_id)
 
-        if r_spot_instance.is_error:
-            return Error(r_spot_instance.unwrap_error())
+        if not is_successful(r_backed_spot_instance):
+            return Error(r_backed_spot_instance.failure())
 
-        spot_instance = r_spot_instance.unwrap()
+        backend_spot_instance = r_backed_spot_instance.unwrap()
 
-        state = spot_instance['State']
-        status = spot_instance['Status']['Code']
+        state = backend_spot_instance['State']
+        status = backend_spot_instance['Status']['Code']
 
         logger.info(f'current spot instance request state {pool_data.spot_instance_id}:{state}:{status}')
 
@@ -3182,7 +3255,7 @@ class AWSDriver(
                 ProvisioningProgress(
                     state=ProvisioningState.PENDING,
                     pool_data=AWSPoolData(
-                        instance_id=spot_instance['InstanceId'],
+                        instance_id=backend_spot_instance['InstanceId'],
                         spot_instance_id=pool_data.spot_instance_id,
                         security_group=pool_data.security_group,
                         flavor_name=pool_data.flavor_name,
@@ -3191,7 +3264,7 @@ class AWSDriver(
             )
 
         if state == 'open':  # noqa: SIM102
-            if is_old_enough(spot_instance['CreateTime'], KNOB_SPOT_OPEN_TIMEOUT.value):
+            if is_old_enough(backend_spot_instance['CreateTime'], KNOB_SPOT_OPEN_TIMEOUT.value):
                 PoolMetrics.inc_error(self.poolname, AWSErrorCauses.INSTANCE_BUILDING_TOO_LONG)
 
                 return Ok(
@@ -3205,7 +3278,7 @@ class AWSDriver(
         if state in ('cancelled', 'failed', 'closed', 'disabled'):
             PoolMetrics.inc_error(self.poolname, AWSErrorCauses.SPOT_INSTANCE_TERMINATED_PREMATURELY)
 
-            spot_instance_fault = spot_instance.get('Fault', {})
+            spot_instance_fault = backend_spot_instance.get('Fault', {})
 
             return Ok(
                 ProvisioningProgress(
@@ -3216,7 +3289,7 @@ class AWSDriver(
                             'spot instance terminated prematurely',
                             spot_instance_state=state,
                             spot_instance_status=status,
-                            spot_instance_error=spot_instance['Status']['Message'],
+                            spot_instance_error=backend_spot_instance['Status']['Message'],
                             spot_instance_error_code=spot_instance_fault.get('Code'),
                             spot_instance_error_detail=spot_instance_fault.get('Message'),
                         )
@@ -3232,18 +3305,18 @@ class AWSDriver(
         session: sqlalchemy.orm.session.Session,
         guest_request: GuestRequest,
     ) -> Result[ProvisioningProgress, Failure]:
-        r_output = self._describe_instance(guest_request)
-
-        if r_output.is_error:
-            return Error(r_output.unwrap_error())
-
-        instance, _ = r_output.unwrap()
-
-        state = instance['State']['Name']
-
         pool_data = guest_request.pool_data.mine(self, AWSPoolData)
 
         assert pool_data.instance_id is not None
+
+        r_backend_instance = self._query_backend_reserved_instance(logger, pool_data.instance_id)
+
+        if not is_successful(r_backend_instance):
+            return Error(r_backend_instance.failure())
+
+        backend_instance = r_backend_instance.unwrap()
+
+        state = backend_instance['State']['Name']
 
         logger.info(f'current instance state {pool_data.instance_id}:{state}')
 
@@ -3262,7 +3335,7 @@ class AWSDriver(
             )
 
         if state == 'pending':
-            if is_old_enough(instance['LaunchTime'], KNOB_PENDING_TIMEOUT.value):
+            if is_old_enough(backend_instance['LaunchTime'], KNOB_PENDING_TIMEOUT.value):
                 PoolMetrics.inc_error(self.poolname, AWSErrorCauses.INSTANCE_BUILDING_TOO_LONG)
 
                 return Ok(
@@ -3283,14 +3356,14 @@ class AWSDriver(
         # Therefore we need to apply tags explicitly here, even for non-spot instances - those
         # are already tagged, but let's make sure their volumes are tagged as well.
         r_flavor_tag = self._instance_flavor_tag
-        if r_flavor_tag.is_error:
-            return Error(r_flavor_tag.unwrap_error())
+        if not is_successful(r_flavor_tag):
+            return Error(r_flavor_tag.failure())
 
         r_base_tags = self.get_guest_tags(
             logger,
             session,
             guest_request,
-            extra_tags={r_flavor_tag.unwrap(): pool_data.flavor_name or instance['InstanceType']},
+            extra_tags={r_flavor_tag.unwrap(): pool_data.flavor_name or backend_instance['InstanceType']},
         )
 
         if r_base_tags.is_error:
@@ -3302,12 +3375,12 @@ class AWSDriver(
             tags['SpotRequestId'] = pool_data.spot_instance_id
 
         try:
-            volume_ids = JQ_QUERY_EBS_VOLUME_IDS.input(instance).all()
+            volume_ids = JQ_QUERY_EBS_VOLUME_IDS.input(backend_instance).all()
 
         except Exception as exc:
             return Error(Failure.from_exc('failed to parse AWS output', exc))
 
-        eni_ids = [eni['NetworkInterfaceId'] for eni in instance.get('NetworkInterfaces', [])]
+        eni_ids = [eni['NetworkInterfaceId'] for eni in backend_instance.get('NetworkInterfaces', [])]
 
         taggable_resource_ids = [pool_data.instance_id, *volume_ids, *eni_ids]
 
@@ -3339,9 +3412,9 @@ class AWSDriver(
                     Failure.from_failure('failed to enable instance tags in metadata', r_enable_metadata.unwrap_error())
                 )
 
-        address = instance['PrivateIpAddress']
+        address = backend_instance['PrivateIpAddress']
         if self.use_public_ip:
-            address = instance['PublicIpAddress']
+            address = backend_instance['PublicIpAddress']
 
         return Ok(ProvisioningProgress(state=ProvisioningState.COMPLETE, pool_data=pool_data, address=address))
 
@@ -3379,13 +3452,14 @@ class AWSDriver(
             return Ok(WatchdogState.COMPLETE)
 
         # Query specifically the state of the spot instance request to get more detailed data
-        r_spot_instance = self._describe_spot_instance(guest_request)
-        if r_spot_instance.is_error:
-            return Error(r_spot_instance.unwrap_error())
+        r_backend_spot_instance = self._query_backend_spot_instance(logger, spot_instance_id)
 
-        spot_instance = r_spot_instance.unwrap()
-        status = spot_instance['Status']['Code']
-        state = spot_instance['State']
+        if not is_successful(r_backend_spot_instance):
+            return Error(r_backend_spot_instance.failure())
+
+        backend_spot_instance = r_backend_spot_instance.unwrap()
+        status = backend_spot_instance['Status']['Code']
+        state = backend_spot_instance['State']
 
         if state in ('open', 'active'):
             # Guest is fine, nothing to report (yet?)
@@ -3413,7 +3487,7 @@ class AWSDriver(
                 spot_instance_id=spot_instance_id,
                 spot_instance_state=state,
                 spot_instance_status=status,
-                spot_instance_error=spot_instance['Status']['Message'],
+                spot_instance_error=backend_spot_instance['Status']['Message'],
             ),
         )
 
@@ -3521,10 +3595,10 @@ class AWSDriver(
 
             created_at = self.timestamp_to_datetime(raw_image['CreationDate'])
 
-            if created_at.is_error:
+            if not is_successful(created_at):
                 yield Error(
                     Failure.from_failure(
-                        'Could not convert timestamp', created_at.unwrap_error(), image=raw_image['ImageId']
+                        'Could not convert timestamp', created_at.failure(), image=raw_image['ImageId']
                     )
                 )
 
@@ -3744,11 +3818,11 @@ class AWSDriver(
         output = cast(dict[str, str], r_output.unwrap())
 
         timestamp = self.timestamp_to_datetime(output['Timestamp'])
-        if timestamp.is_error:
+        if not is_successful(timestamp):
             return Error(
                 Failure.from_failure(
                     'Could not parse timestamp while fetching console blob',
-                    timestamp.unwrap_error(),
+                    timestamp.failure(),
                     instance=pool_data.instance_id,
                 )
             )
